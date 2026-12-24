@@ -33,6 +33,8 @@ Dauert etwa zwei Minuten.
 
 Nur geänderte Dateien werden hochgeladen, die übrigen Dateien im Projekt bleiben erhalten.
 
+**Ihr arbeitet zu mehreren?** Hat jemand die Datei inzwischen auch geändert, fragt das Panel nach. Sieh dir den anderen Stand im Browser an, bevor du **Trotzdem hochladen** klickst. Er bleibt in der Historie. Gesperrte Dateien sind in der Liste markiert, sie kann nur hochladen, wer sie gesperrt hat.
+
 ## Aktualisieren und entfernen
 
 - **Aktualisieren:** Im Addon-Manager nach Updates suchen und danach FreeCAD neu starten.
@@ -43,7 +45,7 @@ Nur geänderte Dateien werden hochgeladen, die übrigen Dateien im Projekt bleib
 - **Der Schlüssel steht im Klartext** in den FreeCAD-Einstellungen (`user.cfg`) auf deinem Rechner. Er kann nur Projekte lesen und Stände hochladen. Verlierst du den Rechner, lösche den Schlüssel auf gitcad.de.
 - **Was als Änderung zählt:** Maße, Skizzen, Features, Materialien und importierte Formen. Farben, Kamera und Ein- oder Ausblenden zählen nicht.
 - **Neue FreeCAD-Version:** Beim ersten Speichern baut FreeCAD die Datei um. Sie gilt dann einmal als geändert.
-- **`.gitcad/state.json`** neben deinen Dateien ist der Merkzettel des Plugins. Löschst du ihn, gelten alle Dateien wieder als neu. Beim Hochladen merkt der Server, was er schon hat.
+- **`.gitcad/state.json`** neben deinen Dateien ist der Merkzettel des Plugins. Löschst du ihn, gelten alle Dateien wieder als neu. Beim Hochladen merkt der Server, was er schon hat, und fragt nach, bevor er etwas anderes ersetzt.
 
 ## Aufbau
 

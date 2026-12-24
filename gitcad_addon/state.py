@@ -5,7 +5,8 @@
   "project": 12,                  zuletzt gewähltes Projekt
   "branch": "main",
   "seen": ["Teil.FCStd"],         in diesem Ordner gespeicherte Dateien
-  "pushed": { "12/main": { "Teil.FCStd": "<Fingerabdruck>" } }
+  "pushed": { "12/main": { "Teil.FCStd": "<Fingerabdruck>" } },
+  "bases": { "12/main": { "Teil.FCStd": 34 } }     Stand, aus dem die Datei zuletzt kam
 }
 """
 import json
@@ -18,7 +19,7 @@ class State:
     def __init__(self, folder):
         self.folder = folder
         self.path = os.path.join(folder, FOLDER, "state.json")
-        self.data = {"version": 1, "project": None, "branch": "main", "seen": [], "pushed": {}}
+        self.data = {"version": 1, "project": None, "branch": "main", "seen": [], "pushed": {}, "bases": {}}
         try:
             with open(self.path, encoding="utf-8") as file:
                 loaded = json.load(file)
@@ -47,6 +48,10 @@ class State:
     def pushed(self, project, branch):
         return self.data["pushed"].get(f"{project}/{branch}", {})
 
-    def mark_pushed(self, project, branch, hashes):
+    def bases(self, project, branch):
+        return self.data["bases"].get(f"{project}/{branch}", {})
+
+    def mark_pushed(self, project, branch, hashes, revision):
         self.data["pushed"].setdefault(f"{project}/{branch}", {}).update(hashes)
+        self.data["bases"].setdefault(f"{project}/{branch}", {}).update({name: revision for name in hashes})
         self.save()

@@ -21,9 +21,15 @@ MAC_CERTIFICATES = "/etc/ssl/cert.pem"
 class ApiError(Exception):
     """Fehler mit einem Text für den Nutzer."""
 
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, data=None):
         super().__init__(message)
         self.status = status
+        self.data = data or {}  # ganze Antwort des Servers
+
+    @property
+    def conflicts(self):
+        """Dateien, die der Server nicht ohne Rückfrage überschreibt"""
+        return self.data.get("conflicts") or []
 
 
 def _ssl_context():
@@ -87,21 +93,26 @@ class Api:
             with self.opener.open(request, timeout=timeout) as response:
                 return json.loads(response.read() or b"null")
         except urllib.error.HTTPError as error:
-            raise ApiError(self._message(error), error.code) from None
+            data = self._data(error)
+            raise ApiError(self._message(error.code, data.get("error")), error.code, data) from None
         except (OSError, ValueError) as error:  # URLError, Zeitüberschreitung, abgebrochene Verbindung, kein JSON
             raise ApiError(f"Keine Verbindung zum Server. Prüfe dein Internet. ({getattr(error, 'reason', error)})") from None
 
     @staticmethod
-    def _message(error):
-        if error.code == 401:
-            return "Der API-Schlüssel ist ungültig oder wurde gelöscht. Erstelle einen neuen in den Einstellungen auf gitcad.de."
+    def _data(error):
         try:
-            text = json.loads(error.read())["error"]
-        except (OSError, ValueError, KeyError, TypeError):
-            text = None
-        if error.code == 413 and not text:
+            data = json.loads(error.read())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _message(code, text):
+        if code == 401:
+            return "Der API-Schlüssel ist ungültig oder wurde gelöscht. Erstelle einen neuen in den Einstellungen auf gitcad.de."
+        if code == 413 and not text:
             return f"Die Datei ist zu groß. Erlaubt sind {MAX_FILE_MB} MB pro Datei."
-        if error.code >= 500 or not text:
+        if code >= 500 or not text:
             return "Der Server hat gerade ein Problem. Versuche es in ein paar Minuten noch einmal."
         return text
 
@@ -130,8 +141,17 @@ class Api:
     def branches(self, project_id):
         return [b["name"] for b in self._request("GET", f"/projects/{int(project_id)}/branches")]
 
-    def push(self, project_id, branch, message, files, on_progress):
-        """files: Liste aus (Name, Inhalt). Nicht mitgeschickte Dateien bleiben im Projekt."""
+    def files(self, project_id, branch):
+        """Neuester Stand: {"revision_id", "files": [{"path", "lock": None oder {"user_name", "is_mine"}}]}"""
+        return self._request("GET", f"/projects/{int(project_id)}/files?{urllib.parse.urlencode({'branch': branch})}")
+
+    def push(self, project_id, branch, message, files, on_progress, bases, overwrite=(), seen_revision=None):
+        """files: Liste aus (Name, Inhalt). Nicht mitgeschickte Dateien bleiben im Projekt.
+
+        bases: Name -> Stand, aus dem die Datei zuletzt kam. Hat sie seitdem jemand geändert, gibt es einen
+        ApiError mit conflicts. overwrite nennt die Pfade daraus, die trotzdem ersetzt werden sollen,
+        seen_revision den Stand, den der Nutzer dabei gesehen hat.
+        """
         boundary = uuid.uuid4().hex
         parts = []
 
@@ -146,7 +166,11 @@ class Api:
             "commitMessage": message,
             "branch": branch,
             "keep_others": "true",
+            "bases": json.dumps({name: bases.get(name) for name, _ in files}),
+            "overwrite": json.dumps(list(overwrite)),
         }
+        if seen_revision:
+            fields["seen_revision"] = str(seen_revision)
         for name, value in fields.items():
             add(f'name="{name}"', value.encode("utf-8"))
         parts.append(f"--{boundary}--\r\n".encode())

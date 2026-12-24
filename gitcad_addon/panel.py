@@ -38,7 +38,7 @@ def _count(number):
 
 # --- Läuft im Hintergrund-Thread: hier weder FreeCAD noch das Panel anfassen ---
 
-def _push(report, api, project, branch, message, folder, names):
+def _push(report, api, project, branch, message, folder, names, bases, overwrite, seen_revision):
     report("Verbinde", None)
     api.wake_up(lambda: report("Server wacht auf, das dauert bis zu einer Minute", None))
 
@@ -57,9 +57,18 @@ def _push(report, api, project, branch, message, folder, names):
 
     report("Lade hoch", 0)
     result = api.push(project, branch, message, files,
-                      lambda percent: report("Lade hoch" if percent < 100 else "Server speichert", percent if percent < 100 else None))
+                      lambda percent: report("Lade hoch" if percent < 100 else "Server speichert", percent if percent < 100 else None),
+                      bases, overwrite, seen_revision)
     result["hashes"] = hashes
     return result
+
+
+def _locks(report, api, project, branch):
+    """Dateiname -> wer ihn gesperrt hat. Die Ordner im Projekt kennt FreeCAD nicht."""
+    return {
+        file["path"].rsplit("/", 1)[-1]: file["lock"]["user_name"]
+        for file in api.files(project, branch)["files"] if file["lock"] and not file["lock"]["is_mine"]
+    }
 
 
 def _changed_files(report, folder, names, pushed, cache):
@@ -89,6 +98,8 @@ class Panel(QtWidgets.QDockWidget):
         self.hash_cache = {}
         self.folder = None
         self.changed = []
+        self.locks = {}
+        self.refused = None  # abgelehnter Upload, den „Trotzdem hochladen“ wiederholt
 
         self._build()
         self.observer = DocumentObserver(self._on_saved, self._schedule_refresh)
@@ -165,12 +176,17 @@ class Panel(QtWidgets.QDockWidget):
         self.progress_bar.setTextVisible(False)
         self.status_label = self._link("")
 
+        self.force_button = QtWidgets.QPushButton("Trotzdem hochladen")
+        self.force_button.clicked.connect(self._push_anyway)
+        self.force_button.hide()
+
         content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(content)
         layout.addWidget(self.login_page)
         layout.addWidget(self.push_page, 1)
         layout.addWidget(self.progress_bar)
         layout.addWidget(self.status_label)
+        layout.addWidget(self.force_button)
         self.spacer = QtWidgets.QWidget()
         self.spacer.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
         layout.addWidget(self.spacer)
@@ -219,7 +235,7 @@ class Panel(QtWidgets.QDockWidget):
             return wrapper
 
         task = Task(self, function, args, progress, finish(on_done),
-                    finish(on_failed or (lambda text, status: self._set_status(text))))
+                    finish(on_failed or (lambda error: self._set_status(str(error)))))
         self.tasks[kind] = task
         task.start()
 
@@ -252,11 +268,11 @@ class Panel(QtWidgets.QDockWidget):
             _preferences().SetString("Token", token)
             self._show_push(projects)
 
-        def failed(text, status):
-            if status == 401:
+        def failed(error):
+            if error.status == 401:
                 _preferences().RemString("Token")
             self._show_login()
-            self._set_status(text)
+            self._set_status(str(error))
 
         self._run("login", connect, (api,), done, failed, show_progress=True)
 
@@ -264,6 +280,7 @@ class Panel(QtWidgets.QDockWidget):
         _preferences().RemString("Token")
         self.tasks.clear()
         self.api = None
+        self._refuse(None)
         self.token_input.clear()
         self._show_login()
         self._set_status("")
@@ -372,6 +389,19 @@ class Panel(QtWidgets.QDockWidget):
         pushed = state.pushed(self._project(), self._branch())
         names.update(state.data["seen"], pushed)
         self._run("files", _changed_files, (folder, sorted(names), pushed, self.hash_cache), self._show_files)
+        self._load_locks()
+
+    def _load_locks(self):
+        """Wer sperrt gerade was? Nur ein Hinweis, darum ohne Meldung, wenn der Server nicht antwortet."""
+        if self._project() is None:
+            self._show_locks({})
+            return
+        self._run("locks", _locks, (self.api, self._project(), self._branch()), self._show_locks, lambda error: self._show_locks({}))
+
+    def _show_locks(self, locks):
+        if locks != self.locks:
+            self.locks = locks
+            self._show_files(self.changed)
 
     def _show_files(self, changed):
         unchecked = {
@@ -383,7 +413,8 @@ class Panel(QtWidgets.QDockWidget):
         self.file_list.blockSignals(True)
         self.file_list.clear()
         for name, is_new in changed:
-            item = QtWidgets.QListWidgetItem(f"{name} (neu)" if is_new else name)
+            hint = f" (gesperrt von {self.locks[name]})" if name in self.locks else " (neu)" if is_new else ""
+            item = QtWidgets.QListWidgetItem(name + hint)
             item.setData(QtCore.Qt.UserRole, name)
             item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
             item.setCheckState(QtCore.Qt.Unchecked if name in unchecked else QtCore.Qt.Checked)
@@ -415,6 +446,15 @@ class Panel(QtWidgets.QDockWidget):
         self.push_button.setEnabled(self._can_push())
         for widget in (self.project_box, self.branch_box, self.file_list, self.message_input, self.logout_button):
             widget.setEnabled(not is_pushing)
+        self.force_button.setVisible(bool(self.refused) and self.refused["target"] == self._target())
+        self.force_button.setEnabled(not is_pushing)
+
+    def _target(self):
+        return self.folder, self._project(), self._branch()
+
+    def _refuse(self, refused):
+        self.refused = refused
+        self._update_button()
 
     def _unsaved(self, names):
         documents = self._open_documents()
@@ -427,17 +467,29 @@ class Panel(QtWidgets.QDockWidget):
         return result
 
     def _start_push(self):
-        if not self._can_push():
+        if self._can_push():
+            self._push(self._selected_files())
+
+    def _push_anyway(self):
+        """Der Nutzer hat gelesen, wessen Änderung er ersetzt. Gilt nur für genau diese Dateien."""
+        refused = self.refused
+        if refused and refused["target"] == self._target() and "push" not in self.tasks:
+            self._push(refused["names"], refused["paths"], refused["revision"])
+
+    def _push(self, names, overwrite=(), seen_revision=None):
+        message = self.message_input.text().strip()
+        if not message:
+            self.message_input.setFocus()
             return
-        names = self._selected_files()
         unsaved = self._unsaved(names)
         if unsaved:
             self._set_status(f"Speichere zuerst: {', '.join(unsaved)}")
             return
-        folder, project, branch = self.folder, self._project(), self._branch()
+        target = folder, project, branch = self._target()
+        bases = State(folder).bases(project, branch)
 
         def done(result):
-            self._write_state(lambda state: state.mark_pushed(project, branch, result["hashes"]), folder)
+            self._write_state(lambda state: state.mark_pushed(project, branch, result["hashes"], result["revisionId"]), folder)
             self.message_input.clear()
             self._update_button()
             if result.get("unchanged"):
@@ -446,16 +498,23 @@ class Panel(QtWidgets.QDockWidget):
                 self._watch_preview(project, result["revisionId"], result["url"])
             self._refresh_files()
 
-        def failed(text, status):
-            self._update_button()
-            if status == 401:
+        def failed(error):
+            if error.status == 401:
                 _preferences().RemString("Token")
                 self.api = None
                 self._show_login()
-            self._set_status(text)
+            self._set_status(str(error), error.data.get("url"))
+            if error.conflicts:
+                self._refuse({"target": target, "names": names, "revision": error.data.get("revision_id"),
+                              "paths": [conflict["path"] for conflict in error.conflicts]})
+            else:
+                self._update_button()
+                if self.api:
+                    self._load_locks()  # vielleicht hat gerade jemand gesperrt
 
         self.tasks.pop("preview", None)  # die Vorschau vom letzten Mal interessiert nicht mehr
-        self._run("push", _push, (self.api, project, branch, self.message_input.text().strip(), folder, names), done, failed, show_progress=True)
+        self.refused = None
+        self._run("push", _push, (self.api, project, branch, message, folder, names, bases, overwrite, seen_revision), done, failed, show_progress=True)
         self._update_button()
 
     def _watch_preview(self, project, revision, url):

@@ -38,10 +38,10 @@ class Task(QtCore.QObject):
             try:
                 result = function(lambda text, percent: self._event.emit("progress", (text, percent)), *args)
             except ApiError as error:
-                self._event.emit("failed", (str(error), error.status))
+                self._event.emit("failed", (error,))
             except Exception as error:  # noqa: BLE001 - sonst bliebe das Panel für immer auf „Lade hoch“ stehen
                 traceback.print_exc()
-                self._event.emit("failed", (f"Unerwarteter Fehler: {error}", None))
+                self._event.emit("failed", (ApiError(f"Unerwarteter Fehler: {error}"),))
             else:
                 self._event.emit("done", (result,))
         except RuntimeError:
