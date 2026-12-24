@@ -33,6 +33,8 @@ Dauert etwa zwei Minuten.
 
 Nur geänderte Dateien werden hochgeladen, die übrigen Dateien im Projekt bleiben erhalten.
 
+**Baugruppen:** Fehlt im Projekt ein Teil, das deine Baugruppe braucht, nennt das Panel die Datei. Liegt sie auf deinem Rechner, reicht ein Klick auf **Fehlende Teile hochladen**.
+
 **Ihr arbeitet zu mehreren?** Hat jemand die Datei inzwischen auch geändert, fragt das Panel nach. Sieh dir den anderen Stand im Browser an, bevor du **Trotzdem hochladen** klickst. Er bleibt in der Historie. Gesperrte Dateien sind in der Liste markiert, sie kann nur hochladen, wer sie gesperrt hat.
 
 ## Aktualisieren und entfernen

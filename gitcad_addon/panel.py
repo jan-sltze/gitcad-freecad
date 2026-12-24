@@ -38,13 +38,13 @@ def _count(number):
 
 # --- Läuft im Hintergrund-Thread: hier weder FreeCAD noch das Panel anfassen ---
 
-def _push(report, api, project, branch, message, folder, names, bases, overwrite, seen_revision):
+def _push(report, api, project, branch, message, sources, bases, overwrite, seen_revision):
+    """sources: Name im Projekt -> Datei auf diesem Rechner"""
     report("Verbinde", None)
     api.wake_up(lambda: report("Server wacht auf, das dauert bis zu einer Minute", None))
 
     files, hashes = [], {}
-    for name in names:
-        path = os.path.join(folder, name)
+    for name, path in sources.items():
         try:
             if os.path.getsize(path) > MAX_FILE_MB * 1024 * 1024:
                 raise ApiError(f"{name} ist zu groß. Erlaubt sind {MAX_FILE_MB} MB pro Datei.")
@@ -60,7 +60,23 @@ def _push(report, api, project, branch, message, folder, names, bases, overwrite
                       lambda percent: report("Lade hoch" if percent < 100 else "Server speichert", percent if percent < 100 else None),
                       bases, overwrite, seen_revision)
     result["hashes"] = hashes
+    result["missing"], result["found"] = _missing_parts(result.get("missing_references") or [], sources)
     return result
+
+
+def _missing_parts(references, sources):
+    """Teile, die den hochgeladenen Baugruppen im Projekt fehlen: (alle Namen, davon hier gefunden als sources)"""
+    local = {os.path.basename(path): path for path in sources.values()}
+    missing, found = [], {}
+    for part in references:
+        if part["name"] not in missing:
+            missing.append(part["name"])
+        assembly = local.get(part["file"].rsplit("/", 1)[-1])
+        if assembly and not part["reference"].startswith("/"):
+            path = os.path.normpath(os.path.join(os.path.dirname(assembly), part["reference"]))
+            if os.path.isfile(path):
+                found[part["expected"] or part["name"]] = path
+    return missing, found
 
 
 def _locks(report, api, project, branch):
@@ -100,6 +116,7 @@ class Panel(QtWidgets.QDockWidget):
         self.changed = []
         self.locks = {}
         self.refused = None  # abgelehnter Upload, den „Trotzdem hochladen“ wiederholt
+        self.offer = None  # fehlende Teile einer Baugruppe, die auf diesem Rechner liegen
 
         self._build()
         self.observer = DocumentObserver(self._on_saved, self._schedule_refresh)
@@ -180,6 +197,14 @@ class Panel(QtWidgets.QDockWidget):
         self.force_button.clicked.connect(self._push_anyway)
         self.force_button.hide()
 
+        self.parts_label = QtWidgets.QLabel()
+        self.parts_label.setTextFormat(QtCore.Qt.PlainText)
+        self.parts_label.setWordWrap(True)
+        self.parts_label.hide()
+        self.parts_button = QtWidgets.QPushButton("Fehlende Teile hochladen")
+        self.parts_button.clicked.connect(self._push_parts)
+        self.parts_button.hide()
+
         content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(content)
         layout.addWidget(self.login_page)
@@ -187,6 +212,8 @@ class Panel(QtWidgets.QDockWidget):
         layout.addWidget(self.progress_bar)
         layout.addWidget(self.status_label)
         layout.addWidget(self.force_button)
+        layout.addWidget(self.parts_label)
+        layout.addWidget(self.parts_button)
         self.spacer = QtWidgets.QWidget()
         self.spacer.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
         layout.addWidget(self.spacer)
@@ -280,6 +307,7 @@ class Panel(QtWidgets.QDockWidget):
         _preferences().RemString("Token")
         self.tasks.clear()
         self.api = None
+        self.offer = None
         self._refuse(None)
         self.token_input.clear()
         self._show_login()
@@ -448,6 +476,12 @@ class Panel(QtWidgets.QDockWidget):
             widget.setEnabled(not is_pushing)
         self.force_button.setVisible(bool(self.refused) and self.refused["target"] == self._target())
         self.force_button.setEnabled(not is_pushing)
+        offer = self.offer if self.offer and self.offer["target"] == self._target() else None
+        self.parts_label.setVisible(bool(offer))
+        if offer:
+            self.parts_label.setText(f"Im Projekt fehlt noch: {', '.join(offer['missing'])}")
+        self.parts_button.setVisible(bool(offer and offer["sources"]))
+        self.parts_button.setEnabled(not is_pushing)
 
     def _target(self):
         return self.folder, self._project(), self._branch()
@@ -456,11 +490,11 @@ class Panel(QtWidgets.QDockWidget):
         self.refused = refused
         self._update_button()
 
-    def _unsaved(self, names):
+    def _unsaved(self, sources):
         documents = self._open_documents()
         result = []
-        for name in names:
-            document = documents.get(os.path.join(self.folder, name))
+        for name, path in sources.items():
+            document = documents.get(path)
             gui_document = document and Gui.getDocument(document.Name)
             if gui_document and gui_document.Modified:
                 result.append(name)
@@ -468,20 +502,22 @@ class Panel(QtWidgets.QDockWidget):
 
     def _start_push(self):
         if self._can_push():
-            self._push(self._selected_files())
+            self._push({name: os.path.join(self.folder, name) for name in self._selected_files()}, self.message_input.text().strip())
 
     def _push_anyway(self):
         """Der Nutzer hat gelesen, wessen Änderung er ersetzt. Gilt nur für genau diese Dateien."""
         refused = self.refused
         if refused and refused["target"] == self._target() and "push" not in self.tasks:
-            self._push(refused["names"], refused["paths"], refused["revision"])
+            # Wer die Beschreibung inzwischen geändert hat, meint die neue
+            self._push(refused["sources"], self.message_input.text().strip() or refused["message"], refused["paths"], refused["revision"])
 
-    def _push(self, names, overwrite=(), seen_revision=None):
-        message = self.message_input.text().strip()
-        if not message:
-            self.message_input.setFocus()
-            return
-        unsaved = self._unsaved(names)
+    def _push_parts(self):
+        offer = self.offer
+        if offer and offer["target"] == self._target() and "push" not in self.tasks:
+            self._push(offer["sources"], "Fehlende Teile ergänzt")
+
+    def _push(self, sources, message, overwrite=(), seen_revision=None):
+        unsaved = self._unsaved(sources)
         if unsaved:
             self._set_status(f"Speichere zuerst: {', '.join(unsaved)}")
             return
@@ -489,8 +525,16 @@ class Panel(QtWidgets.QDockWidget):
         bases = State(folder).bases(project, branch)
 
         def done(result):
-            self._write_state(lambda state: state.mark_pushed(project, branch, result["hashes"], result["revisionId"]), folder)
-            self.message_input.clear()
+            # Teile einer Baugruppe liegen oft in anderen Ordnern, jeder hat seinen eigenen Merkzettel
+            hashes = {}
+            for name, path in sources.items():
+                part_folder, part = os.path.split(path)
+                hashes.setdefault(part_folder, {})[part] = result["hashes"][name]
+            for part_folder, values in hashes.items():
+                self._write_state(lambda state: state.mark_pushed(project, branch, values, result["revisionId"]), part_folder)
+            self.offer = {"target": target, "missing": result["missing"], "sources": result["found"]} if result["missing"] else None
+            if self.message_input.text().strip() == message:
+                self.message_input.clear()
             self._update_button()
             if result.get("unchanged"):
                 self._set_status("Dieser Stand war schon hochgeladen.", result["url"])
@@ -505,7 +549,7 @@ class Panel(QtWidgets.QDockWidget):
                 self._show_login()
             self._set_status(str(error), error.data.get("url"))
             if error.conflicts:
-                self._refuse({"target": target, "names": names, "revision": error.data.get("revision_id"),
+                self._refuse({"target": target, "sources": sources, "message": message, "revision": error.data.get("revision_id"),
                               "paths": [conflict["path"] for conflict in error.conflicts]})
             else:
                 self._update_button()
@@ -513,8 +557,8 @@ class Panel(QtWidgets.QDockWidget):
                     self._load_locks()  # vielleicht hat gerade jemand gesperrt
 
         self.tasks.pop("preview", None)  # die Vorschau vom letzten Mal interessiert nicht mehr
-        self.refused = None
-        self._run("push", _push, (self.api, project, branch, message, folder, names, bases, overwrite, seen_revision), done, failed, show_progress=True)
+        self.refused = self.offer = None
+        self._run("push", _push, (self.api, project, branch, message, sources, bases, overwrite, seen_revision), done, failed, show_progress=True)
         self._update_button()
 
     def _watch_preview(self, project, revision, url):
