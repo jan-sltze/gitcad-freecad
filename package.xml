@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>GitCAD</name>
+  <description>Versionen von FreeCAD-Dateien direkt aus FreeCAD zu GitCAD hochladen</description>
+  <version>0.1.0</version>
+  <date>2026-12-23</date>
+  <maintainer email="noreply@gitcad.de">GitCAD</maintainer>
+  <license>Alle Rechte vorbehalten</license>
+  <url type="website">https://gitcad.de</url>
+  <url type="repository" branch="main">https://github.com/jan-sltze/gitcad-freecad</url>
+  <url type="readme">https://github.com/jan-sltze/gitcad-freecad/blob/main/README.md</url>
+  <icon>gitcad_addon/icon.svg</icon>
+  <content>
+    <workbench>
+      <name>GitCAD</name>
+      <classname>GitCADWorkbench</classname>
+      <subdirectory>./</subdirectory>
+      <freecadmin>1.0.0</freecadmin>
+    </workbench>
+  </content>
+</package>

@@ -1,0 +1,471 @@
+"""Das Panel am Rand von FreeCAD: anmelden, Projekt wählen, hochladen."""
+import html
+import os
+
+import FreeCAD as App
+import FreeCADGui as Gui
+from PySide import QtCore, QtWidgets
+
+from . import content_hash
+from .api import DEFAULT_SERVER, MAX_FILE_MB, Api, ApiError, connect, wait_for_preview
+from .background import Task
+from .observer import DocumentObserver
+from .state import State
+
+SETTINGS_URL = "https://gitcad.de/settings"
+
+_panel = None
+
+
+def show():
+    """Öffnet das Panel. Es gibt immer nur eins."""
+    global _panel
+    if _panel is None:
+        _panel = Panel()
+        Gui.getMainWindow().addDockWidget(QtCore.Qt.RightDockWidgetArea, _panel)
+    _panel.show()
+    _panel.raise_()
+    return _panel
+
+
+def _preferences():
+    return App.ParamGet("User parameter:BaseApp/Preferences/Mod/GitCAD")
+
+
+def _count(number):
+    return "1 Datei" if number == 1 else f"{number} Dateien"
+
+
+# --- Läuft im Hintergrund-Thread: hier weder FreeCAD noch das Panel anfassen ---
+
+def _push(report, api, project, branch, message, folder, names):
+    report("Verbinde", None)
+    api.wake_up(lambda: report("Server wacht auf, das dauert bis zu einer Minute", None))
+
+    files, hashes = [], {}
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            if os.path.getsize(path) > MAX_FILE_MB * 1024 * 1024:
+                raise ApiError(f"{name} ist zu groß. Erlaubt sind {MAX_FILE_MB} MB pro Datei.")
+            with open(path, "rb") as file:
+                content = file.read()
+        except OSError as error:
+            raise ApiError(f"{name} konnte nicht gelesen werden: {error.strerror}") from None
+        files.append((name, content))
+        hashes[name] = content_hash.hash_bytes(content)
+
+    report("Lade hoch", 0)
+    result = api.push(project, branch, message, files,
+                      lambda percent: report("Lade hoch" if percent < 100 else "Server speichert", percent if percent < 100 else None))
+    result["hashes"] = hashes
+    return result
+
+
+def _changed_files(report, folder, names, pushed, cache):
+    """Liste aus (Name, neu?) für alles, was sich seit dem letzten Hochladen geändert hat."""
+    changed = []
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            info = os.stat(path)
+            key = (path, info.st_mtime_ns, info.st_size)
+            if key not in cache:
+                cache[key] = content_hash.hash_file(path)
+        except OSError:
+            continue  # gelöscht oder umbenannt
+        if cache[key] != pushed.get(name):
+            changed.append((name, name not in pushed))
+    return changed
+
+
+class Panel(QtWidgets.QDockWidget):
+    def __init__(self):
+        super().__init__("GitCAD", Gui.getMainWindow())
+        self.setObjectName("GitCADPanel")
+        self.api = None
+        self.user = None
+        self.tasks = {}
+        self.hash_cache = {}
+        self.folder = None
+        self.changed = []
+
+        self._build()
+        self.observer = DocumentObserver(self._on_saved, self._schedule_refresh)
+        App.addDocumentObserver(self.observer)
+        self.refresh_timer = QtCore.QTimer(self, singleShot=True, interval=200)
+        self.refresh_timer.timeout.connect(self._refresh_files)
+
+        self._show_login()
+        token = _preferences().GetString("Token", "")
+        if token:
+            self.token_input.setText(token)
+            self._login()
+
+    # --- Aufbau ---
+
+    def _build(self):
+        # Schlüssel eingeben
+        self.login_page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(self.login_page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QtWidgets.QLabel("API-Schlüssel"))
+        self.token_input = QtWidgets.QLineEdit()
+        self.token_input.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.token_input.returnPressed.connect(self._login)
+        layout.addWidget(self.token_input)
+        self.login_button = QtWidgets.QPushButton("Verbinden")
+        self.login_button.clicked.connect(self._login)
+        layout.addWidget(self.login_button)
+        layout.addWidget(self._link(f'<a href="{SETTINGS_URL}">Schlüssel auf gitcad.de erstellen</a>'))
+
+        # Hochladen
+        self.push_page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(self.push_page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        row = QtWidgets.QHBoxLayout()
+        self.user_label = QtWidgets.QLabel()
+        self.user_label.setTextFormat(QtCore.Qt.PlainText)
+        row.addWidget(self.user_label, 1)
+        self.logout_button = QtWidgets.QPushButton("Abmelden")
+        self.logout_button.clicked.connect(self._logout)
+        row.addWidget(self.logout_button)
+        layout.addLayout(row)
+        layout.addWidget(QtWidgets.QLabel("Projekt"))
+        self.project_box = QtWidgets.QComboBox()
+        self.project_box.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.project_box.activated.connect(lambda _: self._on_project_chosen())
+        layout.addWidget(self.project_box)
+        self.branch_label = QtWidgets.QLabel("Branch")
+        layout.addWidget(self.branch_label)
+        self.branch_box = QtWidgets.QComboBox()
+        self.branch_box.activated.connect(lambda _: self._on_branch_chosen())
+        layout.addWidget(self.branch_box)
+        self.files_label = QtWidgets.QLabel()
+        self.files_label.setWordWrap(True)
+        layout.addWidget(self.files_label)
+        self.file_list = QtWidgets.QListWidget()
+        self.file_list.itemChanged.connect(lambda _: self._update_button())
+        policy = self.file_list.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)  # sonst rutscht ohne Änderungen alles auseinander
+        self.file_list.setSizePolicy(policy)
+        layout.addWidget(self.file_list, 1)
+        self.message_input = QtWidgets.QLineEdit()
+        self.message_input.setPlaceholderText("Was hast du geändert?")
+        self.message_input.setMaxLength(255)
+        self.message_input.textChanged.connect(lambda _: self._update_button())
+        self.message_input.returnPressed.connect(self._start_push)
+        layout.addWidget(self.message_input)
+        self.push_button = QtWidgets.QPushButton("Commit && Push")
+        self.push_button.clicked.connect(self._start_push)
+        layout.addWidget(self.push_button)
+
+        # Rückmeldung, auf beiden Seiten gleich
+        self.progress_bar = QtWidgets.QProgressBar()
+        self.progress_bar.setTextVisible(False)
+        self.status_label = self._link("")
+
+        content = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(content)
+        layout.addWidget(self.login_page)
+        layout.addWidget(self.push_page, 1)
+        layout.addWidget(self.progress_bar)
+        layout.addWidget(self.status_label)
+        self.spacer = QtWidgets.QWidget()
+        self.spacer.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
+        layout.addWidget(self.spacer)
+        self.setWidget(content)
+
+    @staticmethod
+    def _link(text):
+        label = QtWidgets.QLabel(text)
+        label.setWordWrap(True)
+        label.setTextFormat(QtCore.Qt.RichText)
+        label.setTextInteractionFlags(QtCore.Qt.TextBrowserInteraction)
+        label.setOpenExternalLinks(True)
+        return label
+
+    # --- Rückmeldung ---
+
+    def _set_status(self, text, link=None):
+        text = html.escape(text)
+        if link:
+            text += f' <a href="{html.escape(link, quote=True)}">Im Browser ansehen</a>'
+        self.status_label.setText(text)
+        self.progress_bar.hide()
+
+    def _set_progress(self, text, percent):
+        self._set_status(f"{text}…" if percent is None else f"{text}… {percent} %")
+        self.progress_bar.setRange(0, 0 if percent is None else 100)
+        self.progress_bar.setValue(percent or 0)
+        self.progress_bar.show()
+
+    # --- Hintergrund ---
+
+    def _run(self, kind, function, args, on_done, on_failed=None, show_progress=False):
+        """Pro Art zählt nur die neueste Aufgabe. Antworten von älteren werden ignoriert."""
+        def is_current():
+            return self.tasks.get(kind) is task
+
+        def progress(text, percent):
+            if show_progress and is_current():
+                self._set_progress(text, percent)
+
+        def finish(callback):
+            def wrapper(*values):
+                if is_current():
+                    del self.tasks[kind]
+                    callback(*values)
+            return wrapper
+
+        task = Task(self, function, args, progress, finish(on_done),
+                    finish(on_failed or (lambda text, status: self._set_status(text))))
+        self.tasks[kind] = task
+        task.start()
+
+    # --- Anmelden ---
+
+    def _show_login(self):
+        self.push_page.hide()
+        self.login_page.show()
+        self.spacer.show()
+        self.token_input.setEnabled(True)
+        self.login_button.setEnabled(True)
+        self.progress_bar.hide()
+
+    def _login(self):
+        token = self.token_input.text().strip()
+        if not token:
+            self._set_status("Gib zuerst deinen API-Schlüssel ein.")
+            return
+        try:
+            api = Api(token, _preferences().GetString("Server", "") or DEFAULT_SERVER)
+        except ApiError as error:
+            self._set_status(str(error))
+            return
+        self.token_input.setEnabled(False)
+        self.login_button.setEnabled(False)
+
+        def done(result):
+            self.api = api
+            self.user, projects = result
+            _preferences().SetString("Token", token)
+            self._show_push(projects)
+
+        def failed(text, status):
+            if status == 401:
+                _preferences().RemString("Token")
+            self._show_login()
+            self._set_status(text)
+
+        self._run("login", connect, (api,), done, failed, show_progress=True)
+
+    def _logout(self):
+        _preferences().RemString("Token")
+        self.tasks.clear()
+        self.api = None
+        self.token_input.clear()
+        self._show_login()
+        self._set_status("")
+
+    # --- Projekt und Branch ---
+
+    def _show_push(self, projects):
+        self.login_page.hide()
+        self.spacer.hide()
+        self.push_page.show()
+        self.user_label.setText(f"Verbunden als {self.user['name']}")
+        self._set_status("" if projects else "Du hast noch kein Projekt. Lege zuerst eins auf gitcad.de an.")
+        self.project_box.clear()
+        for project in projects:
+            self.project_box.addItem(project["name"], project["id"])
+        self.project_box.setCurrentIndex(-1)
+        self.project_box.setPlaceholderText("Projekt wählen")
+        self._set_branches([])
+        self.folder = None  # Auswahl für den Ordner neu laden
+        self._refresh_files()
+
+    def _project(self):
+        return self.project_box.currentData()
+
+    def _branch(self):
+        return self.branch_box.currentText() or "main"
+
+    def _set_branches(self, names, selected="main"):
+        self.branch_box.clear()
+        self.branch_box.addItems(names)
+        self.branch_box.setCurrentIndex(max(0, self.branch_box.findText(selected)) if names else -1)
+        # Die meisten haben nur main, dann gibt es nichts zu wählen
+        self.branch_box.setVisible(len(names) > 1)
+        self.branch_label.setVisible(len(names) > 1)
+
+    def _load_branches(self, selected):
+        self._set_branches([])
+
+        def done(names):
+            self._set_branches(names, selected)
+            self._save_selection()
+            self._refresh_files()
+
+        self._run("branches", lambda report, api, project: api.branches(project), (self.api, self._project()), done)
+
+    def _on_project_chosen(self):
+        self._load_branches("main")
+        self._update_button()
+
+    def _on_branch_chosen(self):
+        self._save_selection()
+        self._refresh_files()
+
+    def _save_selection(self):
+        if self.folder and self._project() is not None:
+            self._write_state(lambda state: state.select(self._project(), self._branch()))
+
+    def _write_state(self, change, folder=None):
+        try:
+            change(State(folder or self.folder))
+        except OSError as error:
+            self._set_status(f"In den Ordner kann nicht geschrieben werden: {error.strerror}")
+
+    # --- Geänderte Dateien ---
+
+    @staticmethod
+    def _open_documents():
+        """Gespeicherte FreeCAD-Dateien, die gerade offen sind: Pfad -> Dokument"""
+        return {
+            os.path.abspath(document.FileName): document
+            for document in App.listDocuments().values()
+            if document.FileName.lower().endswith(".fcstd")
+        }
+
+    def _on_saved(self, path):
+        folder, name = os.path.split(os.path.abspath(path))
+        if self.api and name.lower().endswith(".fcstd"):
+            self._write_state(lambda state: state.add_seen(name), folder)
+        self._schedule_refresh()
+
+    def _schedule_refresh(self):
+        # Kurz warten: Beim Öffnen einer Baugruppe meldet FreeCAD jede Datei einzeln
+        self.refresh_timer.start()
+
+    def _refresh_files(self):
+        if not self.api:
+            return
+        active = App.ActiveDocument
+        path = os.path.abspath(active.FileName) if active and active.FileName else ""
+        folder = os.path.dirname(path) if path.lower().endswith(".fcstd") else None
+        if folder is None:
+            self.folder = None
+            self._show_files([])
+            return
+
+        state = State(folder)
+        if folder != self.folder:
+            self.folder = folder
+            index = self.project_box.findData(state.data["project"])
+            if index >= 0 and "push" not in self.tasks:
+                self.project_box.setCurrentIndex(index)
+                self._load_branches(state.data["branch"])  # lädt danach die Dateien
+                return
+
+        names = {os.path.basename(p) for p in self._open_documents() if os.path.dirname(p) == folder}
+        pushed = state.pushed(self._project(), self._branch())
+        names.update(state.data["seen"], pushed)
+        self._run("files", _changed_files, (folder, sorted(names), pushed, self.hash_cache), self._show_files)
+
+    def _show_files(self, changed):
+        unchecked = {
+            self.file_list.item(i).data(QtCore.Qt.UserRole)
+            for i in range(self.file_list.count())
+            if self.file_list.item(i).checkState() != QtCore.Qt.Checked
+        }
+        self.changed = changed
+        self.file_list.blockSignals(True)
+        self.file_list.clear()
+        for name, is_new in changed:
+            item = QtWidgets.QListWidgetItem(f"{name} (neu)" if is_new else name)
+            item.setData(QtCore.Qt.UserRole, name)
+            item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+            item.setCheckState(QtCore.Qt.Unchecked if name in unchecked else QtCore.Qt.Checked)
+            self.file_list.addItem(item)
+        self.file_list.blockSignals(False)
+        self.file_list.setVisible(bool(changed))
+        if self.folder is None:
+            self.files_label.setText("Öffne oder speichere eine FreeCAD-Datei.")
+        elif changed:
+            self.files_label.setText(f"{_count(len(changed))} geändert")
+        else:
+            self.files_label.setText("Keine Änderungen seit dem letzten Hochladen.")
+        self._update_button()
+
+    def _selected_files(self):
+        items = (self.file_list.item(i) for i in range(self.file_list.count()))
+        return [item.data(QtCore.Qt.UserRole) for item in items if item.checkState() == QtCore.Qt.Checked]
+
+    # --- Hochladen ---
+
+    def _can_push(self):
+        return bool(
+            self.api and self.folder and "push" not in self.tasks and self._project() is not None
+            and self._selected_files() and self.message_input.text().strip()
+        )
+
+    def _update_button(self):
+        is_pushing = "push" in self.tasks
+        self.push_button.setEnabled(self._can_push())
+        for widget in (self.project_box, self.branch_box, self.file_list, self.message_input, self.logout_button):
+            widget.setEnabled(not is_pushing)
+
+    def _unsaved(self, names):
+        documents = self._open_documents()
+        result = []
+        for name in names:
+            document = documents.get(os.path.join(self.folder, name))
+            gui_document = document and Gui.getDocument(document.Name)
+            if gui_document and gui_document.Modified:
+                result.append(name)
+        return result
+
+    def _start_push(self):
+        if not self._can_push():
+            return
+        names = self._selected_files()
+        unsaved = self._unsaved(names)
+        if unsaved:
+            self._set_status(f"Speichere zuerst: {', '.join(unsaved)}")
+            return
+        folder, project, branch = self.folder, self._project(), self._branch()
+
+        def done(result):
+            self._write_state(lambda state: state.mark_pushed(project, branch, result["hashes"]), folder)
+            self.message_input.clear()
+            self._update_button()
+            if result.get("unchanged"):
+                self._set_status("Dieser Stand war schon hochgeladen.", result["url"])
+            else:
+                self._watch_preview(project, result["revisionId"], result["url"])
+            self._refresh_files()
+
+        def failed(text, status):
+            self._update_button()
+            if status == 401:
+                _preferences().RemString("Token")
+                self.api = None
+                self._show_login()
+            self._set_status(text)
+
+        self.tasks.pop("preview", None)  # die Vorschau vom letzten Mal interessiert nicht mehr
+        self._run("push", _push, (self.api, project, branch, self.message_input.text().strip(), folder, names), done, failed, show_progress=True)
+        self._update_button()
+
+    def _watch_preview(self, project, revision, url):
+        """Der Stand ist schon sicher auf dem Server. Weiterarbeiten geht währenddessen."""
+        def done(preview):
+            if preview == "done":
+                self._set_status("Fertig.", url)
+            elif preview == "pending":
+                self._set_status("Hochgeladen. Die Vorschau folgt.", url)
+            else:
+                self._set_status(f"Hochgeladen, aber ohne Vorschau: {preview}", url)
+
+        self._run("preview", wait_for_preview, (self.api, project, revision), done, show_progress=True)
