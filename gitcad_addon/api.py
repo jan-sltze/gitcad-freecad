@@ -224,7 +224,7 @@ def wait_for_permission(report, api, request, stop):
             break
     if stop.is_set():
         return None
-    raise ApiError("Die Anfrage ist abgelaufen. Klicke noch einmal auf „Mit GitCAD verbinden“.")
+    raise ApiError("Die Anfrage ist abgelaufen. Klicke noch einmal auf „Mit GoodRev verbinden“.")
 
 
 def wait_for_preview(report, api, project, revision):

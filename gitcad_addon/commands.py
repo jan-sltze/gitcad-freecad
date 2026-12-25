@@ -10,8 +10,8 @@ class PanelCommand:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(os.path.dirname(__file__), "icon.svg"),
-            "MenuText": "GitCAD-Panel anzeigen",
-            "ToolTip": "Neue Stände zu GitCAD hochladen",
+            "MenuText": "GoodRev-Panel anzeigen",
+            "ToolTip": "Neue Stände zu GoodRev hochladen",
         }
 
     def IsActive(self):

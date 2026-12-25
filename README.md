@@ -1,8 +1,8 @@
-# GitCAD für FreeCAD
+# GoodRev für FreeCAD
 
-Neue Stände direkt aus FreeCAD zu [GitCAD](https://gitcad.de) hochladen. Braucht FreeCAD 1.0 oder neuer.
+Neue Stände direkt aus FreeCAD zu [GoodRev](https://gitcad.de) hochladen. Braucht FreeCAD 1.0 oder neuer.
 
-![FreeCAD mit dem GitCAD-Panel am rechten Rand](bilder/panel.png)
+![FreeCAD mit dem GoodRev-Panel am rechten Rand](bilder/panel.png)
 
 ## Installieren
 
@@ -18,16 +18,16 @@ Dauert etwa zwei Minuten.
 
    ![Einstellungen des Addon-Managers mit dem grünen Plus](bilder/einstellungen.png)
 
-3. Mit **OK** schließen, dann **Werkzeuge > Addon-Manager** öffnen, **GitCAD** anklicken und **Installieren**. In FreeCAD 1.0 heißt der Eintrag `gitcad-freecad`.
+3. Mit **OK** schließen, dann **Werkzeuge > Addon-Manager** öffnen, **GoodRev** anklicken und **Installieren**. In FreeCAD 1.0 heißt der Eintrag `gitcad-freecad`.
 
-   ![GitCAD in der Liste des Addon-Managers](bilder/addon-manager.png)
+   ![GoodRev in der Liste des Addon-Managers](bilder/addon-manager.png)
 
 4. Hast du das Plugin früher von Hand kopiert, lösche den alten Ordner `GitCAD` im Ordner `Mod`. Sonst ist es doppelt da.
-5. FreeCAD neu starten und oben in der Auswahl der Arbeitsbereiche **GitCAD** wählen.
+5. FreeCAD neu starten und oben in der Auswahl der Arbeitsbereiche **GoodRev** wählen.
 
 ## Benutzen
 
-1. Im Panel auf **Mit GitCAD verbinden** klicken. Im Browser öffnet sich gitcad.de: Steht dort derselbe Code wie im Panel, klick auf **Erlauben**. Der Server schläft gern, das Aufwecken dauert bis zu einer Minute. Öffnet sich kein Browser, geht es auch mit einem API-Schlüssel aus den Einstellungen auf gitcad.de.
+1. Im Panel auf **Mit GoodRev verbinden** klicken. Im Browser öffnet sich gitcad.de: Steht dort derselbe Code wie im Panel, klick auf **Erlauben**. Der Server schläft gern, das Aufwecken dauert bis zu einer Minute. Öffnet sich kein Browser, geht es auch mit einem API-Schlüssel aus den Einstellungen auf gitcad.de.
 2. Projekt wählen. Das Panel merkt es sich für den Ordner. Neue Dateien landen im Projekt unter `CAD/`, wenn es diesen Ordner hat, sonst ganz oben.
 3. Datei speichern, kurz beschreiben, was neu ist, **Commit & Push** klicken.
 
@@ -40,7 +40,7 @@ Nur geänderte Dateien werden hochgeladen, die übrigen Dateien im Projekt bleib
 ## Aktualisieren und entfernen
 
 - **Aktualisieren:** Im Addon-Manager nach Updates suchen und danach FreeCAD neu starten.
-- **Entfernen:** Im Addon-Manager **GitCAD** anklicken und **Deinstallieren**. Neuere Versionen fragen, ob ein Skript laufen darf: **Run Script** wählen, es löscht den API-Schlüssel von deinem Rechner. Deine Dateien und alles auf gitcad.de bleiben. Der Ordner `.gitcad` neben deinen Dateien bleibt auch, du kannst ihn löschen.
+- **Entfernen:** Im Addon-Manager **GoodRev** anklicken und **Deinstallieren**. Neuere Versionen fragen, ob ein Skript laufen darf: **Run Script** wählen, es löscht den API-Schlüssel von deinem Rechner. Deine Dateien und alles auf gitcad.de bleiben. Der Ordner `.gitcad` neben deinen Dateien bleibt auch, du kannst ihn löschen.
 
 ## Gut zu wissen
 

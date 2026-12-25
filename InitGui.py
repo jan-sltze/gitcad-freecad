@@ -2,8 +2,8 @@ import FreeCADGui as Gui
 
 
 class GitCADWorkbench(Gui.Workbench):
-    MenuText = "GitCAD"
-    ToolTip = "Neue Stände zu GitCAD hochladen"
+    MenuText = "GoodRev"
+    ToolTip = "Neue Stände zu GoodRev hochladen"
 
     def __init__(self):
         # Erst hier importieren: FreeCAD kennt außerhalb der Klasse den Ordner nicht zuverlässig
@@ -16,8 +16,8 @@ class GitCADWorkbench(Gui.Workbench):
         from gitcad_addon import commands
 
         commands.register()
-        self.appendToolbar("GitCAD", [commands.PANEL])
-        self.appendMenu("GitCAD", [commands.PANEL])
+        self.appendToolbar("GoodRev", [commands.PANEL])
+        self.appendMenu("GoodRev", [commands.PANEL])
 
     def Activated(self):
         from gitcad_addon import panel

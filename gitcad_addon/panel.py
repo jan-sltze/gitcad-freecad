@@ -107,7 +107,7 @@ def _changed_files(report, folder, names, pushed, cache):
 
 class Panel(QtWidgets.QDockWidget):
     def __init__(self):
-        super().__init__("GitCAD", Gui.getMainWindow())
+        super().__init__("GoodRev", Gui.getMainWindow())
         self.setObjectName("GitCADPanel")
         self.api = None
         self.user = None
@@ -139,7 +139,7 @@ class Panel(QtWidgets.QDockWidget):
         self.login_page = QtWidgets.QWidget()
         page = QtWidgets.QVBoxLayout(self.login_page)
         page.setContentsMargins(0, 0, 0, 0)
-        self.browser_button = QtWidgets.QPushButton("Mit GitCAD verbinden")
+        self.browser_button = QtWidgets.QPushButton("Mit GoodRev verbinden")
         self.browser_button.clicked.connect(self._connect_in_browser)
         page.addWidget(self.browser_button)
         self.code_label = QtWidgets.QLabel()
