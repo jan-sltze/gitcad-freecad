@@ -1,13 +1,14 @@
 """Das Panel am Rand von FreeCAD: anmelden, Projekt wählen, hochladen."""
 import html
 import os
+import threading
 
 import FreeCAD as App
 import FreeCADGui as Gui
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 
 from . import content_hash
-from .api import DEFAULT_SERVER, MAX_FILE_MB, Api, ApiError, connect, wait_for_preview
+from .api import DEFAULT_SERVER, MAX_FILE_MB, Api, ApiError, connect, start_connection, wait_for_permission, wait_for_preview
 from .background import Task
 from .observer import DocumentObserver
 from .state import State
@@ -110,6 +111,7 @@ class Panel(QtWidgets.QDockWidget):
         self.setObjectName("GitCADPanel")
         self.api = None
         self.user = None
+        self.waiting = None  # threading.Event, solange auf „Erlauben“ im Browser gewartet wird
         self.tasks = {}
         self.hash_cache = {}
         self.folder = None
@@ -133,9 +135,34 @@ class Panel(QtWidgets.QDockWidget):
     # --- Aufbau ---
 
     def _build(self):
-        # Schlüssel eingeben
+        # Im Browser verbinden
         self.login_page = QtWidgets.QWidget()
-        layout = QtWidgets.QVBoxLayout(self.login_page)
+        page = QtWidgets.QVBoxLayout(self.login_page)
+        page.setContentsMargins(0, 0, 0, 0)
+        self.browser_button = QtWidgets.QPushButton("Mit GitCAD verbinden")
+        self.browser_button.clicked.connect(self._connect_in_browser)
+        page.addWidget(self.browser_button)
+        self.code_label = QtWidgets.QLabel()
+        self.code_label.setAlignment(QtCore.Qt.AlignCenter)
+        font = self.code_label.font()
+        font.setPointSizeF(font.pointSizeF() * 1.8)
+        font.setBold(True)
+        self.code_label.setFont(font)
+        self.code_label.hide()
+        page.addWidget(self.code_label)
+        self.cancel_button = QtWidgets.QPushButton("Abbrechen")
+        self.cancel_button.clicked.connect(self._cancel_browser)
+        self.cancel_button.hide()
+        page.addWidget(self.cancel_button)
+        self.key_link = self._link('<a href="#">Lieber einen API-Schlüssel einfügen</a>')
+        self.key_link.setOpenExternalLinks(False)
+        self.key_link.linkActivated.connect(lambda _: self._show_key_page())
+        page.addWidget(self.key_link)
+
+        # Zweiter Weg: Schlüssel von Hand eingeben
+        self.key_page = QtWidgets.QWidget()
+        page.addWidget(self.key_page)
+        layout = QtWidgets.QVBoxLayout(self.key_page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(QtWidgets.QLabel("API-Schlüssel"))
         self.token_input = QtWidgets.QLineEdit()
@@ -230,10 +257,10 @@ class Panel(QtWidgets.QDockWidget):
 
     # --- Rückmeldung ---
 
-    def _set_status(self, text, link=None):
+    def _set_status(self, text, link=None, link_text="Im Browser ansehen"):
         text = html.escape(text)
         if link:
-            text += f' <a href="{html.escape(link, quote=True)}">Im Browser ansehen</a>'
+            text += f' <a href="{html.escape(link, quote=True)}">{link_text}</a>'
         self.status_label.setText(text)
         self.progress_bar.hide()
 
@@ -272,22 +299,77 @@ class Panel(QtWidgets.QDockWidget):
         self.push_page.hide()
         self.login_page.show()
         self.spacer.show()
-        self.token_input.setEnabled(True)
-        self.login_button.setEnabled(True)
+        self._stop_waiting()
+        self.key_page.hide()
+        self._set_login_enabled(True)
         self.progress_bar.hide()
+
+    def _set_login_enabled(self, enabled):
+        for widget in (self.token_input, self.login_button, self.browser_button):
+            widget.setEnabled(enabled)
+        self.key_link.setVisible(enabled and self.key_page.isHidden())
+
+    def _show_key_page(self):
+        self.key_page.show()
+        self.key_link.hide()
+        self.token_input.setFocus()
+
+    # Im Browser erlauben: anfragen, Seite öffnen, warten, dann mit dem neuen Schlüssel anmelden
+
+    def _connect_in_browser(self):
+        try:
+            api = Api("", _preferences().GetString("Server", "") or DEFAULT_SERVER)
+        except ApiError as error:
+            self._set_status(str(error))
+            return
+        self._set_login_enabled(False)
+
+        def failed(error):
+            self._show_login()
+            self._set_status(str(error))
+
+        def asked(request):
+            self.key_page.hide()
+            self.browser_button.hide()
+            self.code_label.setText(request["code"])
+            self.code_label.show()
+            self.cancel_button.show()
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(request["url"]))
+            self._set_status("Prüfe im Browser, ob dort derselbe Code steht, und klicke auf Erlauben.", request["url"], "Seite noch einmal öffnen")
+            self.waiting = threading.Event()
+            self._run("login", wait_for_permission, (api, request, self.waiting), allowed, failed)
+
+        def allowed(token):
+            self._stop_waiting()
+            self.token_input.setText(token)
+            self._login()
+
+        self._run("login", start_connection, (api, "FreeCAD"), asked, failed, show_progress=True)
+
+    def _stop_waiting(self):
+        if self.waiting:
+            self.waiting.set()
+            self.waiting = None
+        self.code_label.hide()
+        self.cancel_button.hide()
+        self.browser_button.show()
+
+    def _cancel_browser(self):
+        self.tasks.pop("login", None)
+        self._show_login()
+        self._set_status("")
 
     def _login(self):
         token = self.token_input.text().strip()
         if not token:
-            self._set_status("Gib zuerst deinen API-Schlüssel ein.")
+            self._set_status("Füge zuerst deinen API-Schlüssel ein.")
             return
         try:
             api = Api(token, _preferences().GetString("Server", "") or DEFAULT_SERVER)
         except ApiError as error:
             self._set_status(str(error))
             return
-        self.token_input.setEnabled(False)
-        self.login_button.setEnabled(False)
+        self._set_login_enabled(False)
 
         def done(result):
             self.api = api
@@ -299,6 +381,8 @@ class Panel(QtWidgets.QDockWidget):
             if error.status == 401:
                 _preferences().RemString("Token")
             self._show_login()
+            if error.status != 401:
+                self._show_key_page()  # der Schlüssel stimmt vielleicht, also gleich noch einmal probieren können
             self._set_status(str(error))
 
         self._run("login", connect, (api,), done, failed, show_progress=True)

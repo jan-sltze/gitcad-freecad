@@ -4,6 +4,7 @@ Das Fusion-Add-in benutzt dieselbe Datei, fusion-addin/build.sh kopiert sie dort
 """
 import json
 import os
+import platform
 import ssl
 import time
 import urllib.error
@@ -15,6 +16,7 @@ DEFAULT_SERVER = "https://gitcad.onrender.com"
 MAX_FILE_MB = 100
 WAKE_UP_SECONDS = 90
 PREVIEW_WAIT_SECONDS = 60
+ASK_AGAIN_SECONDS = 3
 MAC_CERTIFICATES = "/etc/ssl/cert.pem"
 
 
@@ -88,7 +90,8 @@ class Api:
         # Latin-1 ist das Einzige, was in Kopfzeilen passt. Alles andere ist ohnehin kein Schlüssel.
         if not self.token.isascii() or any(c.isspace() for c in self.token):
             raise ApiError("Der API-Schlüssel ist ungültig. Kopiere ihn noch einmal vollständig.", 401)
-        request.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        if self.token:  # beim Verbinden im Browser gibt es noch keinen
+            request.add_unredirected_header("Authorization", f"Bearer {self.token}")
         try:
             with self.opener.open(request, timeout=timeout) as response:
                 return json.loads(response.read() or b"null")
@@ -109,7 +112,7 @@ class Api:
     @staticmethod
     def _message(code, text):
         if code == 401:
-            return "Der API-Schlüssel ist ungültig oder wurde gelöscht. Erstelle einen neuen in den Einstellungen auf gitcad.de."
+            return "Der API-Schlüssel ist ungültig oder wurde gelöscht. Verbinde dich neu."
         if code == 413 and not text:
             return f"Die Datei ist zu groß. Erlaubt sind {MAX_FILE_MB} MB pro Datei."
         if code >= 500 or not text:
@@ -130,6 +133,9 @@ class Api:
             on_waiting()
             timeout = 15
             time.sleep(2)
+
+    def _post(self, path, data):
+        return self._request("POST", path, json.dumps(data).encode("utf-8"), {"Content-Type": "application/json"})
 
     def me(self):
         return self._request("GET", "/auth/me")["user"]
@@ -190,6 +196,35 @@ def connect(report, api):
     report("Verbinde", None)
     api.wake_up(lambda: report("Server wacht auf, das dauert bis zu einer Minute", None))
     return api.me(), api.projects()
+
+
+def start_connection(report, api, program):
+    """Fragt an, ob dieser Rechner sich verbinden darf. Gibt {"secret", "code", "url", "expires_in"} zurück.
+
+    url öffnet das Panel im Browser, code zeigt es an. Beides gibt den Schlüssel nicht her, das kann nur secret.
+    """
+    report("Verbinde", None)
+    api.wake_up(lambda: report("Server wacht auf, das dauert bis zu einer Minute", None))
+    return api._post("/auth/device", {"program": program, "computer": platform.node().split(".")[0]})
+
+
+def wait_for_permission(report, api, request, stop):
+    """Wartet auf „Erlauben“ im Browser und gibt den Schlüssel zurück. stop (threading.Event) bricht ab, dann kommt None."""
+    deadline = time.monotonic() + request["expires_in"]
+    while time.monotonic() < deadline and not stop.wait(ASK_AGAIN_SECONDS):
+        try:
+            answer = api._post("/auth/device/collect", {"secret": request["secret"]})
+        except ApiError:
+            continue  # kurz kein Netz, die Anfrage gilt trotzdem noch
+        if answer["status"] == "allowed":
+            return answer["token"]
+        if answer["status"] == "denied":
+            raise ApiError("Du hast die Verbindung im Browser abgelehnt.")
+        if answer["status"] == "expired":
+            break
+    if stop.is_set():
+        return None
+    raise ApiError("Die Anfrage ist abgelaufen. Klicke noch einmal auf „Mit GitCAD verbinden“.")
 
 
 def wait_for_preview(report, api, project, revision):

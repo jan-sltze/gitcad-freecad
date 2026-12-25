@@ -27,7 +27,7 @@ Dauert etwa zwei Minuten.
 
 ## Benutzen
 
-1. Auf [gitcad.de](https://gitcad.de/settings) unter **Einstellungen > API-Schlüssel** einen Schlüssel erstellen, im Panel einfügen und **Verbinden** klicken. Der Server schläft gern, das Aufwecken dauert bis zu einer Minute.
+1. Im Panel auf **Mit GitCAD verbinden** klicken. Im Browser öffnet sich gitcad.de: Steht dort derselbe Code wie im Panel, klick auf **Erlauben**. Der Server schläft gern, das Aufwecken dauert bis zu einer Minute. Öffnet sich kein Browser, geht es auch mit einem API-Schlüssel aus den Einstellungen auf gitcad.de.
 2. Projekt wählen. Das Panel merkt es sich für den Ordner. Neue Dateien landen im Projekt unter `CAD/`, wenn es diesen Ordner hat, sonst ganz oben.
 3. Datei speichern, kurz beschreiben, was neu ist, **Commit & Push** klicken.
 
