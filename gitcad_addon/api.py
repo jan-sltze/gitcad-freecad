@@ -1,6 +1,6 @@
 """Gespräche mit dem GitCAD-Server. Kennt weder FreeCAD noch Qt und läuft im Hintergrund-Thread.
 
-Das Fusion-Add-in benutzt dieselbe Datei, fusion-addin/build.sh kopiert sie dorthin.
+Fusion und Rhino benutzen dieselbe Datei, fusion-addin/build.sh und rhino-addin/build.sh kopieren sie dorthin.
 """
 import json
 import os

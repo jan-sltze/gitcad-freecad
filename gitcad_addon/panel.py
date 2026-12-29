@@ -13,7 +13,7 @@ from .background import Task
 from .observer import DocumentObserver
 from .state import State
 
-SETTINGS_URL = "https://gitcad.de/settings"
+SETTINGS_URL = "https://goodrev.de/settings"
 
 _panel = None
 
@@ -172,7 +172,7 @@ class Panel(QtWidgets.QDockWidget):
         self.login_button = QtWidgets.QPushButton("Verbinden")
         self.login_button.clicked.connect(self._login)
         layout.addWidget(self.login_button)
-        layout.addWidget(self._link(f'<a href="{SETTINGS_URL}">Schlüssel auf gitcad.de erstellen</a>'))
+        layout.addWidget(self._link(f'<a href="{SETTINGS_URL}">Schlüssel auf goodrev.de erstellen</a>'))
 
         # Hochladen
         self.push_page = QtWidgets.QWidget()
@@ -404,7 +404,7 @@ class Panel(QtWidgets.QDockWidget):
         self.spacer.hide()
         self.push_page.show()
         self.user_label.setText(f"Verbunden als {self.user['name']}")
-        self._set_status("" if projects else "Du hast noch kein Projekt. Lege zuerst eins auf gitcad.de an.")
+        self._set_status("" if projects else "Du hast noch kein Projekt. Lege zuerst eins auf goodrev.de an.")
         self.project_box.clear()
         for project in projects:
             self.project_box.addItem(project["name"], project["id"])
