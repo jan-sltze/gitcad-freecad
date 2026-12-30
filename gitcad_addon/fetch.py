@@ -20,6 +20,7 @@ from . import content_hash
 from .api import Api, ApiError
 from .locks import key_of
 from .state import FOLDER, State
+from .texts import is_english, t, translate
 
 BEFORE = "vorher"
 KEPT = 5  # so viele alte Fassungen pro Datei
@@ -62,7 +63,7 @@ def local_path(root, path):
     target = os.path.join(root, *path.split("/"))
     inside = os.path.realpath(root)
     if not is_safe(path) or os.path.commonpath([inside, os.path.realpath(os.path.dirname(target))]) != inside:
-        raise ApiError(f"„{path}“ aus dem Projekt würde außerhalb des Ordners landen und wurde nicht geholt.")
+        raise ApiError(t("„{path}“ aus dem Projekt würde außerhalb des Ordners landen und wurde nicht geholt.", path=path))
     return target
 
 
@@ -79,7 +80,7 @@ def twins(paths):
 def file_name(text):
     """Macht aus „Kleiderstange 5.1“ oder einem Projektnamen etwas, das jeder Rechner als Dateinamen nimmt"""
     clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", text).strip(". ")[:100]
-    return f"{clean}-" if clean.split(".")[0].lower() in RESERVED else clean or "Projekt"
+    return f"{clean}-" if clean.split(".")[0].lower() in RESERVED else clean or t("Projekt")
 
 
 def raw_hash(path):
@@ -132,9 +133,9 @@ class FetchApi(Api):
                     data = self._data(error)
                     raise ApiError(self._message(error.code, data.get("error")), error.code, data) from None
                 except (OSError, http.client.HTTPException):
-                    raise ApiError("Die Verbindung ist abgebrochen. An deinen Dateien hat sich nichts geändert.") from None
+                    raise ApiError(t("Die Verbindung ist abgebrochen. An deinen Dateien hat sich nichts geändert.")) from None
             if received != size or digest.hexdigest() != sha256:
-                raise ApiError("Die Datei kam nicht vollständig an. An deinen Dateien hat sich nichts geändert.")
+                raise ApiError(t("Die Datei kam nicht vollständig an. An deinen Dateien hat sich nichts geändert."))
             is_done = True
         except OSError as error:
             raise _disk_error(target, error) from None
@@ -151,7 +152,7 @@ def _write(file, chunk):
 
 
 def _disk_error(path, error):
-    return ApiError(f"In „{os.path.basename(os.path.dirname(path))}“ konnte nicht geschrieben werden: {error.strerror}")
+    return ApiError(t("In „{folder}“ konnte nicht geschrieben werden: {reason}", folder=os.path.basename(os.path.dirname(path)), reason=error.strerror))
 
 
 def _remove(path):
@@ -308,7 +309,7 @@ def look(report, listing, folder, project, branch, names, cache, root=None, open
 
 def _beside(target, file):
     stem, extension = os.path.splitext(target)
-    return f"{stem} ({file_name(file['changed_in']['name'])}){extension}"
+    return f"{stem} ({file_name(translate(file['changed_in']['name']))}){extension}"
 
 
 # --- Holen ---
@@ -320,14 +321,14 @@ def size_of(items):
 def readable(size):
     if size < MB:
         return f"{max(size, 0) / 1024:.0f} KB"
-    return f"{size / MB:.0f} MB" if size >= 10 * MB else f"{size / MB:.1f} MB".replace(".", ",")
+    return f"{size / MB:.0f} MB" if size >= 10 * MB else f"{size / MB:.1f} MB".replace(".", "." if is_english() else ",")
 
 
 def refusal(items, left):
     """Reicht die Grenze auf dem Server? Das soll da stehen, bevor es losgeht."""
     if left is None or size_of(items) <= left:
         return None
-    return f"Das sind {readable(size_of(items))}, herunterladen kannst du gerade noch {readable(left)}. Hol einzelne Dateien oder versuche es morgen wieder."
+    return t("Das sind {size}, herunterladen kannst du gerade noch {left}. Hol einzelne Dateien oder versuche es morgen wieder.", size=readable(size_of(items)), left=readable(left))
 
 
 def fetch(report, api, items, in_use=(), is_beside=False):
@@ -342,7 +343,7 @@ def fetch(report, api, items, in_use=(), is_beside=False):
     def on_bytes(count):
         nonlocal received
         received += count
-        report("Hole aus dem Projekt", min(100, received * 100 // total))
+        report(t("Hole aus dem Projekt"), min(100, received * 100 // total))
 
     try:
         report("Verbinde", None)
@@ -394,12 +395,12 @@ def install(item):
     try:
         current = raw_hash(target) if os.path.exists(target) else None
         if current != item["local"]:
-            raise ApiError(f"{os.path.basename(target)} hat sich gerade geändert und wurde nicht ersetzt. Sieh noch einmal nach.")
+            raise ApiError(t("{name} hat sich gerade geändert und wurde nicht ersetzt. Sieh noch einmal nach.", name=os.path.basename(target)))
         if current:
             keep_copy(target)
         os.replace(item["temporary"], target)
     except OSError as error:  # Windows: noch in einem anderen Programm offen
-        raise ApiError(f"{os.path.basename(target)} konnte nicht ersetzt werden: {error.strerror}") from None
+        raise ApiError(t("{name} konnte nicht ersetzt werden: {reason}", name=os.path.basename(target), reason=error.strerror)) from None
     finally:
         _remove(item["temporary"])
     return item
@@ -452,7 +453,7 @@ def checkout_folder(chosen, project, project_name):
     try:
         is_empty = not [name for name in os.listdir(chosen) if name not in (".DS_Store", "desktop.ini")]
     except OSError as error:
-        raise ApiError(f"Der Ordner konnte nicht gelesen werden: {error.strerror}") from None
+        raise ApiError(t("Der Ordner konnte nicht gelesen werden: {reason}", reason=error.strerror)) from None
     if is_empty or (checkout and checkout.get("project") == project):
         return chosen
     return os.path.join(chosen, file_name(project_name))
@@ -460,17 +461,17 @@ def checkout_folder(chosen, project, project_name):
 
 def plan_checkout(report, api, root, project, branch, cache):
     """Was käme alles? Hier wird noch nichts geladen."""
-    report("Sehe im Projekt nach", None)
+    report(t("Sehe im Projekt nach"), None)
     api.wake_up(lambda: report("Server wacht auf, das dauert bis zu einer Minute", None))
     listing = api.files(project, branch)
     paths = [nfc(file["path"]) for file in listing["files"]]
     if any("id" not in file for file in listing["files"]):
-        raise ApiError("Der Server ist noch zu alt dafür. Versuche es später noch einmal.")
+        raise ApiError(t("Der Server ist noch zu alt dafür. Versuche es später noch einmal."))
     other = find_root(root)
     if other and (other != root or State(other).data["checkout"]["project"] != project):
-        raise ApiError("In diesem Ordner liegt schon ein anderes geholtes Projekt. Wähle einen anderen.")
+        raise ApiError(t("In diesem Ordner liegt schon ein anderes geholtes Projekt. Wähle einen anderen."))
     pair = twins(paths)
     if pair:
-        raise ApiError(f"„{pair[0]}“ und „{pair[1]}“ wären auf Mac und Windows dieselbe Datei. Benenne im Projekt eine davon um.")
+        raise ApiError(t("„{one}“ und „{other}“ wären auf Mac und Windows dieselbe Datei. Benenne im Projekt eine davon um.", one=pair[0], other=pair[1]))
     result = look(report, listing, root, project, branch, [], cache, root)
     return {**result, "files": [path for path in paths if path not in result["unsafe"]]}

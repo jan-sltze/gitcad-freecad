@@ -3,6 +3,8 @@ import os
 
 import FreeCADGui as Gui
 
+from .texts import t
+
 PANEL = "GitCAD_Panel"
 
 
@@ -10,8 +12,8 @@ class PanelCommand:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(os.path.dirname(__file__), "icon.svg"),
-            "MenuText": "GoodRev-Panel anzeigen",
-            "ToolTip": "Neue Stände zu GoodRev hochladen",
+            "MenuText": t("GoodRev-Panel anzeigen"),
+            "ToolTip": t("Neue Stände zu GoodRev hochladen"),
         }
 
     def IsActive(self):

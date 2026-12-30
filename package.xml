@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no" ?>
 <package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
   <name>GoodRev</name>
-  <description>Versionen von FreeCAD-Dateien direkt aus FreeCAD zu GoodRev hochladen und Neueres von dort holen</description>
-  <version>0.6.0</version>
-  <date>2026-12-29</date>
+  <description>Version control for FreeCAD files: upload revisions to GoodRev and get what others have changed, right from FreeCAD. In English and German.</description>
+  <version>0.7.0</version>
+  <date>2026-12-30</date>
   <maintainer email="hello@goodrev.de">GoodRev</maintainer>
   <license file="LICENSE">MIT</license>
   <url type="website">https://goodrev.de/?ref=plugin-freecad</url>

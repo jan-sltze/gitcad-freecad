@@ -5,6 +5,7 @@ import traceback
 from PySide import QtCore
 
 from .api import ApiError
+from .texts import t
 
 
 class Task(QtCore.QObject):
@@ -41,7 +42,7 @@ class Task(QtCore.QObject):
                 self._event.emit("failed", (error,))
             except Exception as error:  # noqa: BLE001 - sonst bliebe das Panel für immer auf „Lade hoch“ stehen
                 traceback.print_exc()
-                self._event.emit("failed", (ApiError(f"Unerwarteter Fehler: {error}"),))
+                self._event.emit("failed", (ApiError(t("Unerwarteter Fehler: {reason}", reason=error)),))
             else:
                 self._event.emit("done", (result,))
         except RuntimeError:

@@ -8,6 +8,8 @@ import os
 import unicodedata
 from datetime import datetime, timedelta
 
+from .texts import t
+
 SHOWN = 3  # mehr gesperrte Teile werden zusammengefasst
 
 
@@ -30,8 +32,12 @@ def until_text(lock, now=None):
     """„morgen 14:00 Uhr“ in der Zeit dieses Rechners"""
     now = now or datetime.now().astimezone()
     until = _until(lock).astimezone(now.tzinfo)
-    days = {now.date(): "heute", (now + timedelta(days=1)).date(): "morgen"}
-    return f"{days.get(until.date(), until.strftime('am %d.%m.'))} {until:%H:%M} Uhr"
+    time = f"{until:%H:%M}"
+    if until.date() == now.date():
+        return t("heute {time} Uhr", time=time)
+    if until.date() == (now + timedelta(days=1)).date():
+        return t("morgen {time} Uhr", time=time)
+    return t("am {day}.{month}. {time} Uhr", day=f"{until:%d}", month=f"{until:%m}", time=time)
 
 
 def warning(locks, active, parts=(), now=None):
@@ -43,15 +49,16 @@ def warning(locks, active, parts=(), now=None):
     own = find(locks, active, now)
     if own and not own["is_mine"]:
         name, until = os.path.basename(active), until_text(own, now)
-        lines.append(f"<b>{html.escape(own['user_name'])} arbeitet gerade an {html.escape(name)}</b>, gesperrt bis {until}. Hochladen kannst du sie erst danach.")
-        short = f"{own['user_name']} arbeitet gerade an {name}, gesperrt bis {until}."
+        lines.append(t("<b>{user} arbeitet gerade an {name}</b>, gesperrt bis {until}. Hochladen kannst du sie erst danach.",
+                       user=html.escape(own["user_name"]), name=html.escape(name), until=until))
+        short = t("{user} arbeitet gerade an {name}, gesperrt bis {until}.", user=own["user_name"], name=name, until=until)
     found = [(os.path.basename(path), lock["user_name"]) for path in sorted(parts) if key_of(path) != key_of(active)
              for lock in [find(locks, path, now)] if lock and not lock["is_mine"]]
     if found:
         text = ", ".join(f"{name} ({user})" for name, user in found[:SHOWN])
         if len(found) > SHOWN:
-            text += f" und {len(found) - SHOWN} weitere"
-        text = f"{'Auch gesperrt' if lines else 'Gesperrt'}: {text}"
+            text = t("{names} und {count} weitere", names=text, count=len(found) - SHOWN)
+        text = t("Auch gesperrt: {names}", names=text) if lines else t("Gesperrt: {names}", names=text)
         lines.append(html.escape(text))
         short = short or text
     return "<br>".join(lines), short
@@ -59,4 +66,4 @@ def warning(locks, active, parts=(), now=None):
 
 def own_text(locks, active, now=None):
     lock = find(locks, active, now)
-    return f"Von dir gesperrt bis {until_text(lock, now)}" if lock and lock["is_mine"] else ""
+    return t("Von dir gesperrt bis {until}", until=until_text(lock, now)) if lock and lock["is_mine"] else ""

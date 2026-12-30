@@ -1,93 +1,99 @@
-# GoodRev für FreeCAD
+# GoodRev for FreeCAD
 
-Neue Stände direkt aus FreeCAD zu [GoodRev](https://goodrev.de/?ref=freecad-repo) hochladen und holen, was andere geändert haben. Braucht FreeCAD 1.0 oder neuer.
+English · [Deutsch](README.de.md)
 
-![FreeCAD mit dem GoodRev-Panel am rechten Rand](bilder/panel.png)
+Upload new revisions to [GoodRev](https://goodrev.de/en?ref=freecad-repo) straight from FreeCAD and get what others have changed. Needs FreeCAD 1.0 or newer.
 
-## Installieren
+![FreeCAD with the GoodRev panel on the right](bilder/panel-en.png)
 
-Dauert etwa zwei Minuten.
+## Install
 
-1. In FreeCAD **Bearbeiten > Einstellungen > Addon-Manager** öffnen (Mac: **FreeCAD > Einstellungen**).
-2. Unter **Benutzerdefiniertes Projektarchiv** (Custom repositories) auf das grüne Plus klicken und eintragen:
+Takes about two minutes.
 
-   | Feld | Wert |
+1. In FreeCAD, open **Edit > Preferences > Addon Manager** (Mac: **FreeCAD > Preferences**).
+2. Under **Custom repositories**, click the green plus and enter:
+
+   | Field | Value |
    |---|---|
-   | URL des Projektarchivs (Repository URL) | `https://github.com/jan-sltze/gitcad-freecad` |
-   | Zweig (Branch) | `main` |
+   | Repository URL | `https://github.com/jan-sltze/gitcad-freecad` |
+   | Branch | `main` |
 
-   ![Einstellungen des Addon-Managers mit dem grünen Plus](bilder/einstellungen.png)
+   ![Addon Manager preferences with the green plus](bilder/einstellungen.png)
 
-3. Mit **OK** schließen, dann **Werkzeuge > Addon-Manager** öffnen, **GoodRev** anklicken und **Installieren**. In FreeCAD 1.0 heißt der Eintrag `gitcad-freecad`.
+3. Close with **OK**, then open **Tools > Addon manager**, click **GoodRev** and **Install**. In FreeCAD 1.0 the entry is called `gitcad-freecad`.
 
-   ![GoodRev in der Liste des Addon-Managers](bilder/addon-manager.png)
+   ![GoodRev in the list of the Addon Manager](bilder/addon-manager.png)
 
-4. Hast du das Plugin früher von Hand kopiert, lösche den alten Ordner `GitCAD` im Ordner `Mod`. Sonst ist es doppelt da.
-5. FreeCAD neu starten und oben in der Auswahl der Arbeitsbereiche **GoodRev** wählen.
+4. If you copied the plugin by hand earlier, delete the old folder `GitCAD` in the folder `Mod`. Otherwise you have it twice.
+5. Restart FreeCAD and choose **GoodRev** in the workbench selector at the top.
 
-## Benutzen
+## Use
 
-1. Im Panel auf **Mit GoodRev verbinden** klicken. Im Browser öffnet sich goodrev.de: Steht dort derselbe Code wie im Panel, klick auf **Erlauben**. Der Server schläft gern, das Aufwecken dauert bis zu einer Minute. Öffnet sich kein Browser, geht es auch mit einem API-Schlüssel aus den Einstellungen auf goodrev.de.
-2. Projekt wählen. Das Panel merkt es sich für den Ordner. Neue Dateien landen im Projekt unter `CAD/`, wenn es diesen Ordner hat, sonst ganz oben.
-3. Datei speichern, kurz beschreiben, was neu ist, **Commit & Push** klicken.
+1. In the panel, click **Connect to GoodRev**. Your browser opens goodrev.de: if it shows the same code as the panel, click **Allow**. The server likes to sleep, waking it up takes up to a minute. If no browser opens, you can also use an API key from the settings on goodrev.de.
+2. Choose a project. The panel remembers it for the folder. New files go to `CAD/` in the project if it has that folder, otherwise to the top level.
+3. Save your file, briefly describe what is new, and click **Commit & Push**.
 
-Nur geänderte Dateien werden hochgeladen, die übrigen Dateien im Projekt bleiben erhalten.
+Only changed files are uploaded, all other files in the project stay.
 
-**Baugruppen:** Fehlt im Projekt ein Teil, das deine Baugruppe braucht, nennt das Panel die Datei. Liegt sie auf deinem Rechner, reicht ein Klick auf **Fehlende Teile hochladen**.
+**Assemblies:** If the project lacks a part your assembly needs, the panel names the file. If it is on your computer, one click on **Upload missing parts** is enough.
 
-**Ihr arbeitet zu mehreren?** Hat jemand die Datei inzwischen auch geändert, fragt das Panel nach. Sieh dir den anderen Stand im Browser an, bevor du **Trotzdem hochladen** klickst. Er bleibt in der Historie. Gesperrte Dateien sind in der Liste markiert, sie kann nur hochladen, wer sie gesperrt hat.
+**Working with others?** If someone else has changed the file in the meantime, the panel asks. Look at the other revision in the browser before you click **Upload anyway**. It stays in the history. Locked files are marked in the list, only the person who locked them can upload them.
 
-## Neueres holen
+## Get newer files
 
-Hat jemand eine Datei geändert, steht das im Panel: „Halter.FCStd: Ben hat Stand 7 hochgeladen“. **Was ist anders?** zeigt den Stand im Browser, **Holen** lädt ihn. Ist die Datei gerade offen, zeigt FreeCAD danach die neue Fassung.
+If someone has changed a file, the panel tells you: “Bracket.FCStd: Ben uploaded Revision 7”. **What is different?** shows the revision in the browser, **Get** downloads it. If the file is open, FreeCAD shows the new version afterwards.
 
-- **Beide geändert?** Dann fragt das Panel: **Daneben ablegen** legt die andere Fassung als `Halter (Stand 7).FCStd` dazu, **Meine ersetzen** tauscht deine aus. Ohne deine Wahl bleibt deine Datei, wie sie ist.
-- **Ganzes Projekt holen** legt es mit allen Ordnern auf deinen Rechner. Baugruppen finden ihre Teile so sofort. Danach meldet das Panel, was irgendwo im Projekt neuer ist, und **Alle holen** nimmt alles mit, was du nicht selbst geändert hast.
-- **Kopien:** Jede ersetzte Fassung liegt in `.gitcad/vorher/` neben der Datei, die letzten fünf bleiben.
-- **Gelöscht im Projekt?** Das Panel nennt die Datei nur, auf deinem Rechner löscht es nichts.
-- **Wann es nachsieht:** beim Öffnen einer Datei, wenn du das Panel öffnest und mit **Nachsehen**. Nicht von selbst zwischendurch.
-- Eine STEP, die als Begleitdatei an einer `.ipt` oder `.sldprt` hängt, kommt nicht mit. Die gibt es auf der Website.
+- **Both changed?** Then the panel asks: **Save next to mine** adds the other version as `Bracket (Revision 7).FCStd`, **Replace mine** swaps yours. Unless you choose, your file stays as it is.
+- **Get whole project** puts it on your computer with all its folders, so assemblies find their parts right away. From then on the panel tells you what is newer anywhere in the project, and **Get all** takes everything you have not changed yourself.
+- **Copies:** Every replaced version is kept in `.gitcad/vorher/` next to the file (“vorher” is German for “before”), the last five stay.
+- **Deleted in the project?** The panel only names the file, it deletes nothing on your computer.
+- **When it checks:** when you open a file, when you open the panel, and with **Check for updates**. Not by itself in between.
+- A STEP file attached to an `.ipt` or `.sldprt` as its companion is not included. You can get it on the website.
 
-## Wer arbeitet gerade woran?
+## Who is working on what?
 
-Ist die offene Datei gesperrt, steht das ganz oben im Panel: „**Ben arbeitet gerade an Halter.FCStd**, gesperrt bis morgen 14:00 Uhr“. Gesperrte Teile deiner Baugruppe stehen darunter, wenn sie auch offen sind. Ist das Panel zu, erscheint der Hinweis kurz in der Statusleiste.
+If the open file is locked, the panel says so at the top: “**Ben is working on Bracket.FCStd**, locked until tomorrow at 14:00”. Locked parts of your assembly are listed below if they are open too. If the panel is closed, the message briefly appears in the status bar.
 
-- **Ich arbeite daran** sperrt die offene Datei 24 Stunden für andere und holt danach den neuesten Stand. War jemand schneller, wird nichts geholt.
-- **Doch nicht** löst deine Sperre wieder.
-- **Fertig, Sperre lösen** steht beim Hochladen als Haken da. Ohne ihn bleibt die Datei weitere 24 Stunden für dich gesperrt.
-- **Schon länger verbunden?** Dann fragt das Plugin beim ersten Sperren einmal nach einer neuen Erlaubnis im Browser.
-- **Kein Hinweis heißt nicht „frei“.** Das Panel fragt nur beim Öffnen und mit **Nachsehen**, und ohne Internet zeigt es nichts.
+- **I'm working on it** locks the open file for others for 24 hours and then gets the latest revision. If someone was faster, nothing is downloaded.
+- **Never mind** removes your lock again.
+- **Done, unlock** is a tick box when you upload. Without it the file stays locked for you for another 24 hours.
+- **Connected for a while?** Then the plugin asks for a new permission in the browser once, the first time you lock a file.
+- **No message does not mean “free”.** The panel only asks when you open something and with **Check for updates**, and without internet it shows nothing.
 
-## Aktualisieren und entfernen
+## Update and remove
 
-- **Aktualisieren:** Im Addon-Manager nach Updates suchen und danach FreeCAD neu starten.
-- **Entfernen:** Im Addon-Manager **GoodRev** anklicken und **Deinstallieren**. Neuere Versionen fragen, ob ein Skript laufen darf: **Run Script** wählen, es löscht den API-Schlüssel von deinem Rechner. Deine Dateien und alles auf goodrev.de bleiben. Der Ordner `.gitcad` neben deinen Dateien bleibt auch, du kannst ihn löschen.
+- **Update:** Check for updates in the Addon Manager, then restart FreeCAD.
+- **Remove:** In the Addon Manager, click **GoodRev** and **Uninstall**. Newer versions ask whether a script may run: choose **Run Script**, it deletes the API key from your computer. Your files and everything on goodrev.de stay. The folder `.gitcad` next to your files stays too, you can delete it.
 
-## Gut zu wissen
+## Good to know
 
-- **Der Schlüssel steht im Klartext** in den FreeCAD-Einstellungen (`user.cfg`) auf deinem Rechner. Er kann nur Projekte lesen, Stände hochladen und Dateien für dich sperren, fremde Sperren löst er nie. Verlierst du den Rechner, lösche den Schlüssel auf goodrev.de.
-- **Was als Änderung zählt:** Maße, Skizzen, Features, Materialien und importierte Formen. Farben, Kamera und Ein- oder Ausblenden zählen nicht.
-- **Neue FreeCAD-Version:** Beim ersten Speichern baut FreeCAD die Datei um. Sie gilt dann einmal als geändert.
-- **`.gitcad/state.json`** neben deinen Dateien ist der Merkzettel des Plugins. Löschst du ihn, gelten alle Dateien wieder als neu. Beim Hochladen merkt der Server, was er schon hat, und fragt nach, bevor er etwas anderes ersetzt.
+- **Language:** The plugin speaks German if FreeCAD is set to German, otherwise English. A new language applies after a restart.
+- **The key is stored in plain text** in the FreeCAD settings (`user.cfg`) on your computer. It can only read projects, upload revisions and lock files for you, it never removes the locks of others. If you lose the computer, delete the key on goodrev.de.
+- **What counts as a change:** dimensions, sketches, features, materials and imported shapes. Colours, camera and visibility do not count.
+- **New FreeCAD version:** FreeCAD converts the file the first time you save it. It then counts as changed once.
+- **`.gitcad/state.json`** next to your files is the plugin's notebook. If you delete it, all files count as new again. When you upload, the server notices what it already has and asks before it replaces anything else.
 
-## Aufbau
+## Structure
 
-| Datei | Aufgabe |
+The code and its comments are in German.
+
+| File | Job |
 |---|---|
-| `uninstall.py` | räumt beim Entfernen den API-Schlüssel weg |
-| `InitGui.py` | meldet den Arbeitsbereich bei FreeCAD an |
-| `gitcad_addon/panel.py` | Oberfläche und Ablauf |
-| `gitcad_addon/api.py` | spricht mit dem Server, kennt weder FreeCAD noch Qt |
-| `gitcad_addon/fetch.py` | vergleicht mit dem Projekt, lädt herunter und tauscht, kennt weder FreeCAD noch Qt |
-| `gitcad_addon/locks.py` | entscheidet, was das Panel zu Sperren zeigt, kennt weder FreeCAD noch Qt |
-| `gitcad_addon/background.py` | Hintergrund-Thread, damit FreeCAD nie einfriert |
-| `gitcad_addon/content_hash.py` | Fingerabdruck einer `.FCStd` ohne Zeitstempel und Anzeige |
-| `gitcad_addon/state.py` | Merkzettel `.gitcad/state.json` |
-| `gitcad_addon/observer.py` | meldet Speichern, Öffnen und Wechseln |
+| `uninstall.py` | removes the API key when the addon is uninstalled |
+| `InitGui.py` | registers the workbench with FreeCAD |
+| `gitcad_addon/panel.py` | user interface and flow |
+| `gitcad_addon/api.py` | talks to the server, knows neither FreeCAD nor Qt |
+| `gitcad_addon/fetch.py` | compares with the project, downloads and swaps files, knows neither FreeCAD nor Qt |
+| `gitcad_addon/locks.py` | decides what the panel says about locks, knows neither FreeCAD nor Qt |
+| `gitcad_addon/background.py` | background thread, so FreeCAD never freezes |
+| `gitcad_addon/content_hash.py` | fingerprint of an `.FCStd` without timestamps and display settings |
+| `gitcad_addon/state.py` | the notebook `.gitcad/state.json` |
+| `gitcad_addon/texts.py` | all texts in English, `server_en.json` holds those of the server |
+| `gitcad_addon/observer.py` | reports saving, opening and switching |
 
-Im Hintergrund-Thread nie FreeCAD oder das Panel anfassen, das stürzt ab.
+Never touch FreeCAD or the panel from the background thread, that crashes.
 
-Für einen lokalen Server in der Python-Konsole:
+For a local server, in the Python console:
 ```python
 App.ParamGet("User parameter:BaseApp/Preferences/Mod/GitCAD").SetString("Server", "http://localhost:3000")
 ```
