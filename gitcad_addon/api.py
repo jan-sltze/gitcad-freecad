@@ -151,12 +151,13 @@ class Api:
         """Neuester Stand: {"revision_id", "files": [{"path", "lock": None oder {"user_name", "is_mine"}}]}"""
         return self._request("GET", f"/projects/{int(project_id)}/files?{urllib.parse.urlencode({'branch': branch})}")
 
-    def push(self, project_id, branch, message, files, on_progress, bases, overwrite=(), seen_revision=None):
+    def push(self, project_id, branch, message, files, on_progress, bases, overwrite=(), seen_revision=None, release_locks=None):
         """files: Liste aus (Name, Inhalt). Nicht mitgeschickte Dateien bleiben im Projekt.
 
         bases: Name -> Stand, aus dem die Datei zuletzt kam. Hat sie seitdem jemand geändert, gibt es einen
         ApiError mit conflicts. overwrite nennt die Pfade daraus, die trotzdem ersetzt werden sollen,
         seen_revision den Stand, den der Nutzer dabei gesehen hat.
+        release_locks: True löst danach die eigenen Sperren auf diesen Dateien, False verlängert sie, None lässt sie, wie sie sind.
         """
         boundary = uuid.uuid4().hex
         parts = []
@@ -177,6 +178,8 @@ class Api:
         }
         if seen_revision:
             fields["seen_revision"] = str(seen_revision)
+        if release_locks is not None:
+            fields["release_locks"] = json.dumps(release_locks)
         for name, value in fields.items():
             add(f'name="{name}"', value.encode("utf-8"))
         parts.append(f"--{boundary}--\r\n".encode())
@@ -198,14 +201,15 @@ def connect(report, api):
     return api.me(), api.projects()
 
 
-def start_connection(report, api, program):
+def start_connection(report, api, program, can_lock=False):
     """Fragt an, ob dieser Rechner sich verbinden darf. Gibt {"secret", "code", "url", "expires_in"} zurück.
 
+    can_lock: Das Programm möchte auch Dateien sperren, das steht dann im Browser dabei.
     url öffnet das Panel im Browser, code zeigt es an. Beides gibt den Schlüssel nicht her, das kann nur secret.
     """
     report("Verbinde", None)
     api.wake_up(lambda: report("Server wacht auf, das dauert bis zu einer Minute", None))
-    return api._post("/auth/device", {"program": program, "computer": platform.node().split(".")[0]})
+    return api._post("/auth/device", {"program": program, "computer": platform.node().split(".")[0], **({"can_lock": True} if can_lock else {})})
 
 
 def wait_for_permission(report, api, request, stop):

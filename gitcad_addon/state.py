@@ -7,6 +7,9 @@
   "seen": ["Teil.FCStd"],         in diesem Ordner gespeicherte Dateien
   "pushed": { "12/main": { "Teil.FCStd": "<Fingerabdruck>" } },
   "bases": { "12/main": { "Teil.FCStd": 34 } }     Stand, aus dem die Datei zuletzt kam
+  "paths": { "12/main": { "Teil.FCStd": "CAD/Teil.FCStd" } },   wo die Datei im Projekt liegt
+  "aside": ["Teil (Stand 7).FCStd"],   zum Vergleichen danebengelegt, wird nie hochgeladen
+  "checkout": {"project": 12, "files": [...]}   nur im obersten Ordner eines geholten Projekts
 }
 """
 import json
@@ -19,7 +22,7 @@ class State:
     def __init__(self, folder):
         self.folder = folder
         self.path = os.path.join(folder, FOLDER, "state.json")
-        self.data = {"version": 1, "project": None, "branch": "main", "seen": [], "pushed": {}, "bases": {}}
+        self.data = {"version": 1, "project": None, "branch": "main", "seen": [], "pushed": {}, "bases": {}, "paths": {}, "aside": []}
         try:
             with open(self.path, encoding="utf-8") as file:
                 loaded = json.load(file)
@@ -50,6 +53,14 @@ class State:
 
     def bases(self, project, branch):
         return self.data["bases"].get(f"{project}/{branch}", {})
+
+    def paths(self, project, branch):
+        return self.data["paths"].get(f"{project}/{branch}", {})
+
+    def know(self, project, branch, name, fingerprint, revision, path):
+        """Diese Datei liegt hier genau so wie in diesem Stand. Gespeichert wird danach mit save()."""
+        for kind, value in (("pushed", fingerprint), ("bases", revision), ("paths", path)):
+            self.data[kind].setdefault(f"{project}/{branch}", {})[name] = value
 
     def mark_pushed(self, project, branch, hashes, revision):
         self.data["pushed"].setdefault(f"{project}/{branch}", {}).update(hashes)

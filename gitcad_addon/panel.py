@@ -1,4 +1,4 @@
-"""Das Panel am Rand von FreeCAD: anmelden, Projekt wählen, hochladen."""
+"""Das Panel am Rand von FreeCAD: anmelden, Projekt wählen, hochladen, Neueres holen."""
 import html
 import os
 import threading
@@ -7,8 +7,8 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
-from . import content_hash
-from .api import DEFAULT_SERVER, MAX_FILE_MB, Api, ApiError, connect, start_connection, wait_for_permission, wait_for_preview
+from . import content_hash, fetch, locks
+from .api import DEFAULT_SERVER, MAX_FILE_MB, ApiError, connect, start_connection, wait_for_permission, wait_for_preview
 from .background import Task
 from .observer import DocumentObserver
 from .state import State
@@ -37,29 +37,36 @@ def _count(number):
     return "1 Datei" if number == 1 else f"{number} Dateien"
 
 
+def _names(paths):
+    """Die ersten drei, sonst wird das Panel zu lang"""
+    names = ", ".join(path.rsplit("/", 1)[-1] for path in paths[:3])
+    return f"{names} und {len(paths) - 3} weitere" if len(paths) > 3 else names
+
+
 # --- Läuft im Hintergrund-Thread: hier weder FreeCAD noch das Panel anfassen ---
 
-def _push(report, api, project, branch, message, sources, bases, overwrite, seen_revision):
+def _push(report, api, project, branch, message, sources, bases, overwrite, seen_revision, release_locks):
     """sources: Name im Projekt -> Datei auf diesem Rechner"""
     report("Verbinde", None)
     api.wake_up(lambda: report("Server wacht auf, das dauert bis zu einer Minute", None))
 
     files, hashes = [], {}
     for name, path in sources.items():
+        label = os.path.basename(path)
         try:
             if os.path.getsize(path) > MAX_FILE_MB * 1024 * 1024:
-                raise ApiError(f"{name} ist zu groß. Erlaubt sind {MAX_FILE_MB} MB pro Datei.")
+                raise ApiError(f"{label} ist zu groß. Erlaubt sind {MAX_FILE_MB} MB pro Datei.")
             with open(path, "rb") as file:
                 content = file.read()
         except OSError as error:
-            raise ApiError(f"{name} konnte nicht gelesen werden: {error.strerror}") from None
+            raise ApiError(f"{label} konnte nicht gelesen werden: {error.strerror}") from None
         files.append((name, content))
         hashes[name] = content_hash.hash_bytes(content)
 
     report("Lade hoch", 0)
     result = api.push(project, branch, message, files,
                       lambda percent: report("Lade hoch" if percent < 100 else "Server speichert", percent if percent < 100 else None),
-                      bases, overwrite, seen_revision)
+                      bases, overwrite, seen_revision, release_locks)
     result["hashes"] = hashes
     result["missing"], result["found"] = _missing_parts(result.get("missing_references") or [], sources)
     return result
@@ -80,12 +87,40 @@ def _missing_parts(references, sources):
     return missing, found
 
 
-def _locks(report, api, project, branch):
-    """Dateiname -> wer ihn gesperrt hat. Die Ordner im Projekt kennt FreeCAD nicht."""
-    return {
-        file["path"].rsplit("/", 1)[-1]: file["lock"]["user_name"]
-        for file in api.files(project, branch)["files"] if file["lock"] and not file["lock"]["is_mine"]
-    }
+def _look(report, api, listing, folder, project, branch, names, cache, opened):
+    """Vergleicht mit dem Projekt. listing ist die Liste vom letzten Mal, None fragt den Server."""
+    if not listing:
+        try:
+            listing = api.files(project, branch)
+        except ApiError as error:
+            if error.status:
+                raise
+            api.wake_up(lambda: None)  # schläft er nur, kommt der Hinweis eben etwas später
+            listing = api.files(project, branch)
+    return listing, fetch.look(report, listing, folder, project, branch, names, cache, opened=opened)
+
+
+def _take(report, api, folder, project, branch, name, path, cache):
+    """„Ich arbeite daran“: erst sperren, dann nachsehen. Andersherum lädt vielleicht jemand genau dazwischen etwas hoch."""
+    report("Sperre die Datei", None)
+    api.wake_up(lambda: report("Server wacht auf, das dauert bis zu einer Minute", None))
+    branch_id = api.files(project, branch)["branch_id"]
+    api.lock(project, branch_id, path)
+    try:
+        listing = api.files(project, branch)
+        news = fetch.look(report, listing, folder, project, branch, [name], cache)
+    except ApiError:
+        _untake(report, api, project, branch_id, path)
+        raise
+    return listing, next((item for item in news["items"] if item["path"] == path), None)
+
+
+def _untake(report, api, project, branch_id, path):
+    try:
+        api.unlock(project, branch_id, path)
+    except ApiError as error:
+        if error.status != 404:  # 404: schon gelöst oder abgelaufen
+            raise
 
 
 def _changed_files(report, folder, names, pushed, cache):
@@ -94,13 +129,10 @@ def _changed_files(report, folder, names, pushed, cache):
     for name in names:
         path = os.path.join(folder, name)
         try:
-            info = os.stat(path)
-            key = (path, info.st_mtime_ns, info.st_size)
-            if key not in cache:
-                cache[key] = content_hash.hash_file(path)
+            fingerprint = fetch.cached(cache, "content", path, content_hash.hash_file)
         except OSError:
             continue  # gelöscht oder umbenannt
-        if cache[key] != pushed.get(name):
+        if fingerprint != pushed.get(name):
             changed.append((name, name not in pushed))
     return changed
 
@@ -116,15 +148,22 @@ class Panel(QtWidgets.QDockWidget):
         self.hash_cache = {}
         self.folder = None
         self.changed = []
-        self.locks = {}
+        self.locks = {}  # siehe locks.py
+        self.paths = {}  # offene und bekannte Dateien -> Pfad im Projekt
+        self.announced = ""  # was schon in der Statusleiste stand
+        self.listing = None  # (Projekt, Variante, Antwort des Servers), damit nicht jedes Speichern ihn weckt
+        self.news = None  # was fetch.look zuletzt gefunden hat
+        self.checkout = None  # gerade geholtes Projekt, solange noch keine Datei daraus offen ist
         self.refused = None  # abgelehnter Upload, den „Trotzdem hochladen“ wiederholt
         self.offer = None  # fehlende Teile einer Baugruppe, die auf diesem Rechner liegen
 
         self._build()
-        self.observer = DocumentObserver(self._on_saved, self._schedule_refresh)
+        self.observer = DocumentObserver(self._on_saved, self._schedule_refresh, self._look_again)
         App.addDocumentObserver(self.observer)
         self.refresh_timer = QtCore.QTimer(self, singleShot=True, interval=200)
         self.refresh_timer.timeout.connect(self._refresh_files)
+
+        self.visibilityChanged.connect(lambda is_visible: is_visible and self._look_again())
 
         self._show_login()
         token = _preferences().GetString("Token", "")
@@ -196,6 +235,50 @@ class Panel(QtWidgets.QDockWidget):
         self.branch_box = QtWidgets.QComboBox()
         self.branch_box.activated.connect(lambda _: self._on_branch_chosen())
         layout.addWidget(self.branch_box)
+
+        # Wer gerade woran arbeitet
+        self.lock_label = QtWidgets.QLabel()
+        self.lock_label.setTextFormat(QtCore.Qt.RichText)
+        self.lock_label.setWordWrap(True)
+        layout.addWidget(self.lock_label)
+        row = QtWidgets.QHBoxLayout()
+        self.own_lock_label = QtWidgets.QLabel()
+        self.own_lock_label.setTextFormat(QtCore.Qt.PlainText)
+        self.own_lock_label.setWordWrap(True)
+        row.addWidget(self.own_lock_label, 1)
+        self.take_button = QtWidgets.QPushButton("Ich arbeite daran")
+        self.take_button.setToolTip("Sperrt die offene Datei 24 Stunden für andere und holt den neuesten Stand")
+        self.take_button.clicked.connect(self._start_take)
+        row.addWidget(self.take_button)
+        self.untake_button = QtWidgets.QPushButton("Doch nicht")
+        self.untake_button.setToolTip("Löst deine Sperre, ohne etwas hochzuladen")
+        self.untake_button.clicked.connect(self._start_untake)
+        row.addWidget(self.untake_button)
+        layout.addLayout(row)
+
+        # Was im Projekt neuer ist
+        self.news_label = QtWidgets.QLabel()
+        self.news_label.setTextFormat(QtCore.Qt.PlainText)
+        self.news_label.setWordWrap(True)
+        layout.addWidget(self.news_label)
+        self.news_list = QtWidgets.QListWidget()
+        self.news_list.setWordWrap(True)
+        self.news_list.setMaximumHeight(150)
+        self.news_list.setSizeAdjustPolicy(QtWidgets.QAbstractScrollArea.AdjustToContents)
+        self.news_list.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Maximum)
+        self.news_list.currentRowChanged.connect(lambda _: self._update_button())
+        layout.addWidget(self.news_list)
+        self.news_link = self._link("")
+        layout.addWidget(self.news_link)
+        row = QtWidgets.QHBoxLayout()
+        self.fetch_button = QtWidgets.QPushButton("Holen")
+        self.fetch_button.clicked.connect(self._fetch_one)
+        row.addWidget(self.fetch_button)
+        self.fetch_all_button = QtWidgets.QPushButton("Alle holen")
+        self.fetch_all_button.clicked.connect(self._fetch_all)
+        row.addWidget(self.fetch_all_button)
+        layout.addLayout(row)
+
         self.files_label = QtWidgets.QLabel()
         self.files_label.setWordWrap(True)
         layout.addWidget(self.files_label)
@@ -211,9 +294,25 @@ class Panel(QtWidgets.QDockWidget):
         self.message_input.textChanged.connect(lambda _: self._update_button())
         self.message_input.returnPressed.connect(self._start_push)
         layout.addWidget(self.message_input)
+        self.release_box = QtWidgets.QCheckBox("Fertig, Sperre lösen")
+        self.release_box.setToolTip("Ohne Haken bleibt die Datei weitere 24 Stunden für dich gesperrt")
+        self.release_box.setChecked(True)
+        self.release_box.hide()
+        layout.addWidget(self.release_box)
         self.push_button = QtWidgets.QPushButton("Commit && Push")
         self.push_button.clicked.connect(self._start_push)
         layout.addWidget(self.push_button)
+
+        row = QtWidgets.QHBoxLayout()
+        self.look_button = QtWidgets.QPushButton("Nachsehen")
+        self.look_button.setToolTip("Gibt es im Projekt etwas Neueres?")
+        self.look_button.clicked.connect(lambda: self._look_again(True))
+        row.addWidget(self.look_button)
+        self.checkout_button = QtWidgets.QPushButton("Ganzes Projekt holen")
+        self.checkout_button.setToolTip("Holt das Projekt mit allen Ordnern auf diesen Rechner")
+        self.checkout_button.clicked.connect(self._choose_checkout)
+        row.addWidget(self.checkout_button)
+        layout.addLayout(row)
 
         # Rückmeldung, auf beiden Seiten gleich
         self.progress_bar = QtWidgets.QProgressBar()
@@ -318,7 +417,7 @@ class Panel(QtWidgets.QDockWidget):
 
     def _connect_in_browser(self):
         try:
-            api = Api("", _preferences().GetString("Server", "") or DEFAULT_SERVER)
+            api = fetch.FetchApi("", _preferences().GetString("Server", "") or DEFAULT_SERVER)
         except ApiError as error:
             self._set_status(str(error))
             return
@@ -344,7 +443,7 @@ class Panel(QtWidgets.QDockWidget):
             self.token_input.setText(token)
             self._login()
 
-        self._run("login", start_connection, (api, "FreeCAD"), asked, failed, show_progress=True)
+        self._run("login", start_connection, (api, "FreeCAD", True), asked, failed, show_progress=True)
 
     def _stop_waiting(self):
         if self.waiting:
@@ -365,7 +464,7 @@ class Panel(QtWidgets.QDockWidget):
             self._set_status("Füge zuerst deinen API-Schlüssel ein.")
             return
         try:
-            api = Api(token, _preferences().GetString("Server", "") or DEFAULT_SERVER)
+            api = fetch.FetchApi(token, _preferences().GetString("Server", "") or DEFAULT_SERVER)
         except ApiError as error:
             self._set_status(str(error))
             return
@@ -387,11 +486,16 @@ class Panel(QtWidgets.QDockWidget):
 
         self._run("login", connect, (api,), done, failed, show_progress=True)
 
+    def _forget_key(self):
+        _preferences().RemString("Token")
+        self.api = None
+        self._show_login()
+
     def _logout(self):
         _preferences().RemString("Token")
         self.tasks.clear()
         self.api = None
-        self.offer = None
+        self.offer = self.listing = self.news = self.checkout = None
         self._refuse(None)
         self.token_input.clear()
         self._show_login()
@@ -482,38 +586,349 @@ class Panel(QtWidgets.QDockWidget):
             return
         active = App.ActiveDocument
         path = os.path.abspath(active.FileName) if active and active.FileName else ""
-        folder = os.path.dirname(path) if path.lower().endswith(".fcstd") else None
+        folder = os.path.dirname(path) if path.lower().endswith(".fcstd") else self.checkout
+        self._show_locks()  # ein anderes Fenster vorne, eine andere Zeile
         if folder is None:
             self.folder = None
+            self.tasks.pop("look", None)
+            self._show_news(None)
             self._show_files([])
             return
 
         state = State(folder)
         if folder != self.folder:
             self.folder = folder
-            index = self.project_box.findData(state.data["project"])
+            self._show_news(None)
+            project, branch = fetch.selection(folder)
+            index = self.project_box.findData(project)
             if index >= 0 and "push" not in self.tasks:
                 self.project_box.setCurrentIndex(index)
-                self._load_branches(state.data["branch"])  # lädt danach die Dateien
+                self._load_branches(branch)  # lädt danach die Dateien
                 return
 
         names = {os.path.basename(p) for p in self._open_documents() if os.path.dirname(p) == folder}
         pushed = state.pushed(self._project(), self._branch())
         names.update(state.data["seen"], pushed)
+        names.difference_update(state.data["aside"])
         self._run("files", _changed_files, (folder, sorted(names), pushed, self.hash_cache), self._show_files)
-        self._load_locks()
+        self._look(sorted(names))
 
-    def _load_locks(self):
-        """Wer sperrt gerade was? Nur ein Hinweis, darum ohne Meldung, wenn der Server nicht antwortet."""
-        if self._project() is None:
-            self._show_locks({})
+    def _look_again(self, is_asked=False):
+        """Fragt den Server neu: beim Öffnen einer Datei, beim Wechsel ins Panel und auf Knopfdruck. Nie von selbst im Takt."""
+        self.listing = None
+        self.tasks.pop("look", None)  # eine ältere Antwort darf die neue nicht überholen
+        if is_asked:
+            self._set_status("")
+        self._schedule_refresh()
+
+    def _look(self, names):
+        """Wer sperrt was, und was ist im Projekt neuer? Nur ein Hinweis, darum ohne Meldung, wenn der Server nicht antwortet."""
+        project, branch, folder = self._project(), self._branch(), self.folder
+        if project is None:
+            self._set_locks({}, {})
+            self._show_news(None)
             return
-        self._run("locks", _locks, (self.api, self._project(), self._branch()), self._show_locks, lambda error: self._show_locks({}))
+        listing = self.listing[2] if self.listing and self.listing[:2] == (project, branch) else None
 
-    def _show_locks(self, locks):
-        if locks != self.locks:
-            self.locks = locks
+        def done(result):
+            listing, news = result
+            self.listing = (project, branch, listing)
+            if news["known"] and self._remember(news["known"], project, branch):
+                self._refresh_files()  # was schon gleich ist, soll nicht als geändert dastehen
+                return
+            self._set_locks(news["locks"], news["paths"])
+            self._show_news(news)
+
+        def failed(error):
+            self._set_locks({}, {})
+            self._show_news(None)
+
+        self._run("look", _look, (self.api, listing, folder, project, branch, names, self.hash_cache, list(self._open_documents())), done, failed)
+
+    def _remember(self, items, project, branch):
+        try:
+            fetch.remember(items, project, branch)
+            return True
+        except OSError as error:
+            self._set_status(f"In den Ordner kann nicht geschrieben werden: {error.strerror}")
+            return False
+
+    # --- Neueres holen ---
+
+    @staticmethod
+    def _describe(item):
+        name, change = os.path.basename(item["target"]), item["file"]["changed_in"]
+        if item["kind"] == fetch.MISSING:
+            return f"{item['path']} fehlt hier"
+        who = "Du hast" if change["is_mine"] else f"{change['user_name']} hat"
+        text = f"{name}: {who} {change['name']} hochgeladen: „{change['message']}“"
+        if item["kind"] == fetch.BOTH:
+            text += f" Liegt daneben als {item['beside']}." if item["beside"] else " Deine Datei ist auch anders."
+        return text
+
+    def _show_news(self, news):
+        selected = self._selected_news()
+        self.news = news
+        items = news["items"] if news else []
+        self.news_list.blockSignals(True)
+        self.news_list.clear()
+        for item in items:
+            self.news_list.addItem(self._describe(item))
+        paths = [item["path"] for item in items]
+        self.news_list.setCurrentRow(paths.index(selected["path"]) if selected and selected["path"] in paths else 0 if items else -1)
+        self.news_list.blockSignals(False)
+        notes = [f"Im Projekt neuer: {_count(len(items))}"] if items else []
+        if news and news["gone"]:
+            notes.append(f"Im Projekt gelöscht, hier noch da: {_names(news['gone'])}")
+        if news and news["unsafe"]:
+            notes.append(f"Lässt sich hier nicht speichern: {_names(news['unsafe'])}")
+        if news and news["twins"]:
+            notes.append("„{}“ und „{}“ wären hier dieselbe Datei. Benenne im Projekt eine davon um.".format(*news["twins"]))
+        self.news_label.setText("\n".join(notes))
+        self.news_label.setVisible(bool(notes))
+        self._update_button()
+
+    def _selected_news(self):
+        items = self.news["items"] if self.news else []
+        row = self.news_list.currentRow()
+        return items[row] if 0 <= row < len(items) else None
+
+    def _untouched(self):
+        """Was ohne Rückfrage geht: hier unverändert oder noch gar nicht da"""
+        return [item for item in self.news["items"] if item["kind"] != fetch.BOTH] if self.news else []
+
+    def _fetch_all(self):
+        self._fetch(self._untouched())
+
+    def _fetch_one(self):
+        item = self._selected_news()
+        if item:
+            self._ask_and_fetch(item)
+
+    def _ask_and_fetch(self, item, on_stopped=None):
+        if item["kind"] != fetch.BOTH:
+            self._fetch([item], on_stopped=on_stopped)
+            return
+        name = os.path.basename(item["target"])
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, "GoodRev", f"{name} ist hier und im Projekt verschieden.", parent=self)
+        box.setInformativeText("Beim Ersetzen bleibt deine Fassung als Kopie im Ordner .gitcad/vorher.")
+        beside = None if item["beside"] else box.addButton("Daneben ablegen", QtWidgets.QMessageBox.AcceptRole)
+        replace = box.addButton("Meine ersetzen", QtWidgets.QMessageBox.DestructiveRole)
+        cancel = box.addButton("Abbrechen", QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(beside or cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is replace:
+            self._fetch([item], on_stopped=on_stopped)
+        elif beside and box.clickedButton() is beside:
+            self._fetch([item], is_beside=True, on_stopped=on_stopped)
+        elif on_stopped:
+            self._set_status(f"Nichts geholt. {name} ist nicht mehr für dich gesperrt.")
+            on_stopped()
+
+    def _fetch(self, items, is_beside=False, on_done=None, on_stopped=None):
+        """Alles hier hat der Nutzer gerade gewählt. Offene Dateien mit ungespeicherten Änderungen gehen vor."""
+        if not items or "fetch" in self.tasks or "push" in self.tasks:
+            return
+        targets = {os.path.basename(item["target"]): item["target"] for item in items}
+        unsaved = [] if is_beside else self._unsaved(targets)
+        refusal = fetch.refusal(items, self.listing[2].get("download_left") if self.listing else None)
+        if unsaved or refusal:
+            self._set_status(f"Speichere zuerst: {', '.join(unsaved)}" if unsaved else refusal)
+            if on_stopped:
+                on_stopped()
+            return
+        project, branch = self._project(), self._branch()
+
+        def done(result):
+            finished, error = list(result["done"]), result["error"]
+            for item in result["ready"]:
+                try:
+                    if self._unsaved({"": item["target"]}):
+                        raise ApiError(f"{os.path.basename(item['target'])} hast du inzwischen geändert, die Datei bleibt deshalb, wie sie ist. Speichere und hol sie dann noch einmal.")
+                    fetch.install(item)
+                    finished.append(item)
+                    self._reload(item["target"])
+                except ApiError as problem:
+                    fetch.discard(item)
+                    error = error or problem
+            self._remember(finished, project, branch)
+            self.listing = None  # herunterladen darf man jetzt weniger, und vielleicht kam noch etwas dazu
+            if error and error.status == 401:
+                self._forget_key()
+            if error:
+                self._set_status(f"{_count(len(finished))} geholt. {error}" if finished else str(error))
+            elif is_beside:
+                self._set_status(f"Liegt jetzt daneben als {finished[0]['beside']}.")
+            else:
+                self._set_status(f"{_count(len(finished))} geholt.")
+            if on_done and not error:
+                on_done()
+            if on_stopped and error:
+                on_stopped()
+            self._refresh_files()
+            self._update_button()
+
+        self._run("fetch", fetch.fetch, (self.api, items, set(self._open_documents()), is_beside), done, show_progress=True)
+        self._update_button()
+
+    def _reload(self, path):
+        """Zeigt die geholte Fassung. restore() behält das Dokument, offene Baugruppen finden ihr Teil also weiter."""
+        document = self._open_documents().get(path)
+        if not document:
+            return
+        try:
+            document.restore()
+        except Exception as error:  # noqa: BLE001 - die Datei ist schon da, nur die Anzeige ist alt
+            raise ApiError(f"{os.path.basename(path)} ist geholt, FreeCAD konnte es aber nicht neu laden. Schließe die Datei ohne Speichern und öffne sie noch einmal. ({error})") from None
+
+    def _choose_checkout(self):
+        project, branch = self._project(), self._branch()
+        chosen = QtWidgets.QFileDialog.getExistingDirectory(self, "Wohin soll das Projekt?")
+        if not chosen or project is None:
+            return
+        try:
+            root = fetch.checkout_folder(os.path.abspath(chosen), project, self.project_box.currentText())
+        except ApiError as error:
+            self._set_status(str(error))
+            return
+
+        def planned(plan):
+            items = [item for item in plan["items"] if item["kind"] != fetch.BOTH]
+            self._set_status("")
+            refusal = fetch.refusal(items, plan["left"])
+            if refusal:
+                self._set_status(refusal)
+                return
+            text = f"{_count(len(items))} ({fetch.readable(fetch.size_of(items))}) nach „{root}“ holen?"
+            different = len(plan["items"]) - len(items)
+            if different:
+                text += f"\n\n{_count(different)} dort sind anders als im Projekt. Sie bleiben, wie sie sind."
+            if plan["unsafe"]:
+                text += f"\n\nLässt sich hier nicht speichern: {_names(plan['unsafe'])}"
+            if QtWidgets.QMessageBox.question(self, "GoodRev", text) == QtWidgets.QMessageBox.Yes:
+                self._start_checkout(plan, items, root, project, branch)
+
+        def failed(error):
+            self._set_status(str(error))
+            self._update_button()
+
+        self._run("fetch", fetch.plan_checkout, (self.api, root, project, branch, self.hash_cache), planned, failed, show_progress=True)
+        self._update_button()
+
+    def _start_checkout(self, plan, items, root, project, branch):
+        try:
+            fetch.start_checkout(root, project, branch, plan["files"])
+        except OSError as error:
+            self._set_status(f"In den Ordner kann nicht geschrieben werden: {error.strerror}")
+            return
+        self._remember(plan["known"], project, branch)
+        self.checkout = root
+        self.listing = None
+
+        def done():
+            self._set_status(f"Das Projekt liegt jetzt in „{root}“.", QtCore.QUrl.fromLocalFile(root).toString(), "Ordner öffnen")
+
+        if items:
+            self._fetch(items, on_done=done)
+        else:
+            done()
+            self._refresh_files()
+
+    # --- Sperren ---
+
+    def _set_locks(self, found, paths):
+        self.paths = paths
+        if found != self.locks:
+            self.locks = found
             self._show_files(self.changed)
+        self._show_locks()
+
+    @staticmethod
+    def _active_file():
+        active = App.ActiveDocument
+        path = os.path.abspath(active.FileName) if active and active.FileName else ""
+        return path if path.lower().endswith(".fcstd") else ""
+
+    def _open_parts(self):
+        """Offene Dateien, die in der Baugruppe im Vordergrund stecken"""
+        try:
+            used = {document.Name for document in App.ActiveDocument.getDependentDocuments()}
+        except Exception:  # noqa: BLE001 - nur ein Hinweis, und ältere FreeCAD-Versionen melden kaputte Verweise als Fehler
+            return []
+        return [path for path, document in self._open_documents().items() if document.Name in used]
+
+    def _show_locks(self):
+        active = self._active_file()
+        text, short = locks.warning(self.locks, active, self._open_parts()) if active else ("", "")
+        self.lock_label.setText(text)
+        self.lock_label.setVisible(bool(text))
+        # Ist das Panel zu, sieht man nur die Statusleiste. Einmal reicht, sonst nervt es bei jedem Wechsel des Fensters.
+        if short and short != self.announced:
+            Gui.getMainWindow().statusBar().showMessage(f"GoodRev: {short}", 15000)
+            self.announced = short
+        own = locks.own_text(self.locks, active)
+        self.own_lock_label.setText(own)
+        self.own_lock_label.setVisible(bool(own))
+        self.untake_button.setVisible(bool(own))
+        self.take_button.setVisible(bool(active and locks.key_of(active) in self.paths and not locks.find(self.locks, active)))
+
+    def _lock_failed(self, error):
+        self._set_status(str(error))
+        if error.status == 401:
+            self._forget_key()
+        elif error.data.get("code") == "no_lock_permission":
+            text = "Zum Sperren braucht das Plugin einmal eine neue Erlaubnis von dir. Jetzt im Browser verbinden?"
+            if QtWidgets.QMessageBox.question(self, "GoodRev", text) == QtWidgets.QMessageBox.Yes:
+                self._logout()
+                self._connect_in_browser()
+                return
+        self._look_again()  # vielleicht war jemand schneller, das soll dann oben stehen
+        self._update_button()
+
+    def _start_take(self):
+        active = self._active_file()
+        path = self.paths.get(locks.key_of(active)) if active else None
+        if not path or {"push", "fetch"} & set(self.tasks):
+            return
+        folder, name = os.path.split(active)
+        if self._unsaved({"": active}):
+            self._set_status(f"Speichere zuerst: {name}")
+            return
+        project, branch = self._project(), self._branch()
+
+        def done(result):
+            listing, item = result
+            self.tasks.pop("look", None)  # kennt die neue Sperre vielleicht noch nicht
+            self.listing = (project, branch, listing)
+            self._set_status(f"{name} ist jetzt 24 Stunden für dich gesperrt.")
+            if item:
+                self._ask_and_fetch(item, on_stopped=lambda: self._untake(project, listing["branch_id"], path))
+            self._refresh_files()
+            self._update_button()
+
+        self._run("fetch", _take, (self.api, folder, project, branch, name, path, self.hash_cache), done, self._lock_failed, show_progress=True)
+        self._update_button()
+
+    def _start_untake(self):
+        lock = locks.find(self.locks, self._active_file())
+        if lock and self.listing and not {"push", "fetch"} & set(self.tasks):
+            self._untake(self._project(), self.listing[2]["branch_id"], lock["path"], "Deine Sperre ist gelöst.")
+
+    def _untake(self, project, branch_id, path, message=None):
+        """Ohne message bleibt stehen, warum nichts geholt wurde"""
+        def done(_):
+            if message:
+                self._set_status(message)
+            self._look_again()
+
+        self._run("unlock", _untake, (self.api, project, branch_id, path), done, self._lock_failed)
+
+    def _has_own_lock(self, names):
+        found = [locks.find(self.locks, os.path.join(self.folder, name)) for name in names]
+        return any(lock and lock["is_mine"] for lock in found)
+
+    # --- Dateiliste ---
 
     def _show_files(self, changed):
         unchecked = {
@@ -525,7 +940,8 @@ class Panel(QtWidgets.QDockWidget):
         self.file_list.blockSignals(True)
         self.file_list.clear()
         for name, is_new in changed:
-            hint = f" (gesperrt von {self.locks[name]})" if name in self.locks else " (neu)" if is_new else ""
+            lock = locks.find(self.locks, os.path.join(self.folder, name)) if self.folder else None
+            hint = f" (gesperrt von {lock['user_name']})" if lock and not lock["is_mine"] else " (neu)" if is_new else ""
             item = QtWidgets.QListWidgetItem(name + hint)
             item.setData(QtCore.Qt.UserRole, name)
             item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
@@ -549,12 +965,26 @@ class Panel(QtWidgets.QDockWidget):
 
     def _can_push(self):
         return bool(
-            self.api and self.folder and "push" not in self.tasks and self._project() is not None
+            self.api and self.folder and not {"push", "fetch"} & set(self.tasks) and self._project() is not None
             and self._selected_files() and self.message_input.text().strip()
         )
 
     def _update_button(self):
-        is_pushing = "push" in self.tasks
+        is_pushing = "push" in self.tasks or "fetch" in self.tasks
+        news = self._selected_news()
+        for widget in (self.news_list, self.news_link, self.fetch_button):
+            widget.setVisible(bool(news))
+        self.fetch_all_button.setVisible(len(self._untouched()) > 1)
+        if news:
+            link = html.escape(news["file"]["changed_in"]["url"], quote=True)
+            self.news_link.setText(f'<a href="{link}">{"Im Browser ansehen" if news["kind"] == fetch.MISSING else "Was ist anders?"}</a>')
+        can_release = bool(self.folder) and self._has_own_lock(self._selected_files())
+        if can_release != self.release_box.isVisibleTo(self.push_page):
+            self.release_box.setVisible(can_release)
+            self.release_box.setChecked(True)
+        for widget in (self.news_list, self.fetch_button, self.fetch_all_button, self.look_button, self.take_button, self.untake_button, self.release_box):
+            widget.setEnabled(not is_pushing)
+        self.checkout_button.setEnabled(not is_pushing and self._project() is not None)
         self.push_button.setEnabled(self._can_push())
         for widget in (self.project_box, self.branch_box, self.file_list, self.message_input, self.logout_button):
             widget.setEnabled(not is_pushing)
@@ -581,32 +1011,35 @@ class Panel(QtWidgets.QDockWidget):
             document = documents.get(path)
             gui_document = document and Gui.getDocument(document.Name)
             if gui_document and gui_document.Modified:
-                result.append(name)
+                result.append(os.path.basename(path))
         return result
 
     def _start_push(self):
         if self._can_push():
-            self._push({name: os.path.join(self.folder, name) for name in self._selected_files()}, self.message_input.text().strip())
+            place = fetch.Place(self.folder, self._project(), self._branch())
+            self._push({place.upload_name(name): os.path.join(self.folder, name) for name in self._selected_files()}, self.message_input.text().strip(),
+                       release_locks=self.release_box.isChecked() if self._has_own_lock(self._selected_files()) else None)
 
     def _push_anyway(self):
         """Der Nutzer hat gelesen, wessen Änderung er ersetzt. Gilt nur für genau diese Dateien."""
         refused = self.refused
         if refused and refused["target"] == self._target() and "push" not in self.tasks:
             # Wer die Beschreibung inzwischen geändert hat, meint die neue
-            self._push(refused["sources"], self.message_input.text().strip() or refused["message"], refused["paths"], refused["revision"])
+            self._push(refused["sources"], self.message_input.text().strip() or refused["message"], refused["paths"], refused["revision"], refused["release_locks"])
 
     def _push_parts(self):
         offer = self.offer
         if offer and offer["target"] == self._target() and "push" not in self.tasks:
             self._push(offer["sources"], "Fehlende Teile ergänzt")
 
-    def _push(self, sources, message, overwrite=(), seen_revision=None):
+    def _push(self, sources, message, overwrite=(), seen_revision=None, release_locks=None):
         unsaved = self._unsaved(sources)
         if unsaved:
             self._set_status(f"Speichere zuerst: {', '.join(unsaved)}")
             return
         target = folder, project, branch = self._target()
-        bases = State(folder).bases(project, branch)
+        known = State(folder).bases(project, branch)
+        bases = {name: known.get(os.path.basename(path)) for name, path in sources.items() if os.path.dirname(path) == folder}
 
         def done(result):
             # Teile einer Baugruppe liegen oft in anderen Ordnern, jeder hat seinen eigenen Merkzettel
@@ -616,6 +1049,7 @@ class Panel(QtWidgets.QDockWidget):
                 hashes.setdefault(part_folder, {})[part] = result["hashes"][name]
             for part_folder, values in hashes.items():
                 self._write_state(lambda state: state.mark_pushed(project, branch, values, result["revisionId"]), part_folder)
+            self.listing = None
             self.offer = {"target": target, "missing": result["missing"], "sources": result["found"]} if result["missing"] else None
             if self.message_input.text().strip() == message:
                 self.message_input.clear()
@@ -628,21 +1062,18 @@ class Panel(QtWidgets.QDockWidget):
 
         def failed(error):
             if error.status == 401:
-                _preferences().RemString("Token")
-                self.api = None
-                self._show_login()
+                self._forget_key()
             self._set_status(str(error), error.data.get("url"))
             if error.conflicts:
-                self._refuse({"target": target, "sources": sources, "message": message, "revision": error.data.get("revision_id"),
+                self._refuse({"target": target, "sources": sources, "message": message, "revision": error.data.get("revision_id"), "release_locks": release_locks,
                               "paths": [conflict["path"] for conflict in error.conflicts]})
             else:
                 self._update_button()
-                if self.api:
-                    self._load_locks()  # vielleicht hat gerade jemand gesperrt
+                self._look_again()  # vielleicht hat gerade jemand gesperrt
 
         self.tasks.pop("preview", None)  # die Vorschau vom letzten Mal interessiert nicht mehr
         self.refused = self.offer = None
-        self._run("push", _push, (self.api, project, branch, message, sources, bases, overwrite, seen_revision), done, failed, show_progress=True)
+        self._run("push", _push, (self.api, project, branch, message, sources, bases, overwrite, seen_revision, release_locks), done, failed, show_progress=True)
         self._update_button()
 
     def _watch_preview(self, project, revision, url):

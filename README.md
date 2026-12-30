@@ -1,6 +1,6 @@
 # GoodRev für FreeCAD
 
-Neue Stände direkt aus FreeCAD zu [GoodRev](https://goodrev.de/?ref=freecad-repo) hochladen. Braucht FreeCAD 1.0 oder neuer.
+Neue Stände direkt aus FreeCAD zu [GoodRev](https://goodrev.de/?ref=freecad-repo) hochladen und holen, was andere geändert haben. Braucht FreeCAD 1.0 oder neuer.
 
 ![FreeCAD mit dem GoodRev-Panel am rechten Rand](bilder/panel.png)
 
@@ -37,6 +37,27 @@ Nur geänderte Dateien werden hochgeladen, die übrigen Dateien im Projekt bleib
 
 **Ihr arbeitet zu mehreren?** Hat jemand die Datei inzwischen auch geändert, fragt das Panel nach. Sieh dir den anderen Stand im Browser an, bevor du **Trotzdem hochladen** klickst. Er bleibt in der Historie. Gesperrte Dateien sind in der Liste markiert, sie kann nur hochladen, wer sie gesperrt hat.
 
+## Neueres holen
+
+Hat jemand eine Datei geändert, steht das im Panel: „Halter.FCStd: Ben hat Stand 7 hochgeladen“. **Was ist anders?** zeigt den Stand im Browser, **Holen** lädt ihn. Ist die Datei gerade offen, zeigt FreeCAD danach die neue Fassung.
+
+- **Beide geändert?** Dann fragt das Panel: **Daneben ablegen** legt die andere Fassung als `Halter (Stand 7).FCStd` dazu, **Meine ersetzen** tauscht deine aus. Ohne deine Wahl bleibt deine Datei, wie sie ist.
+- **Ganzes Projekt holen** legt es mit allen Ordnern auf deinen Rechner. Baugruppen finden ihre Teile so sofort. Danach meldet das Panel, was irgendwo im Projekt neuer ist, und **Alle holen** nimmt alles mit, was du nicht selbst geändert hast.
+- **Kopien:** Jede ersetzte Fassung liegt in `.gitcad/vorher/` neben der Datei, die letzten fünf bleiben.
+- **Gelöscht im Projekt?** Das Panel nennt die Datei nur, auf deinem Rechner löscht es nichts.
+- **Wann es nachsieht:** beim Öffnen einer Datei, wenn du das Panel öffnest und mit **Nachsehen**. Nicht von selbst zwischendurch.
+- Eine STEP, die als Begleitdatei an einer `.ipt` oder `.sldprt` hängt, kommt nicht mit. Die gibt es auf der Website.
+
+## Wer arbeitet gerade woran?
+
+Ist die offene Datei gesperrt, steht das ganz oben im Panel: „**Ben arbeitet gerade an Halter.FCStd**, gesperrt bis morgen 14:00 Uhr“. Gesperrte Teile deiner Baugruppe stehen darunter, wenn sie auch offen sind. Ist das Panel zu, erscheint der Hinweis kurz in der Statusleiste.
+
+- **Ich arbeite daran** sperrt die offene Datei 24 Stunden für andere und holt danach den neuesten Stand. War jemand schneller, wird nichts geholt.
+- **Doch nicht** löst deine Sperre wieder.
+- **Fertig, Sperre lösen** steht beim Hochladen als Haken da. Ohne ihn bleibt die Datei weitere 24 Stunden für dich gesperrt.
+- **Schon länger verbunden?** Dann fragt das Plugin beim ersten Sperren einmal nach einer neuen Erlaubnis im Browser.
+- **Kein Hinweis heißt nicht „frei“.** Das Panel fragt nur beim Öffnen und mit **Nachsehen**, und ohne Internet zeigt es nichts.
+
 ## Aktualisieren und entfernen
 
 - **Aktualisieren:** Im Addon-Manager nach Updates suchen und danach FreeCAD neu starten.
@@ -44,7 +65,7 @@ Nur geänderte Dateien werden hochgeladen, die übrigen Dateien im Projekt bleib
 
 ## Gut zu wissen
 
-- **Der Schlüssel steht im Klartext** in den FreeCAD-Einstellungen (`user.cfg`) auf deinem Rechner. Er kann nur Projekte lesen und Stände hochladen. Verlierst du den Rechner, lösche den Schlüssel auf goodrev.de.
+- **Der Schlüssel steht im Klartext** in den FreeCAD-Einstellungen (`user.cfg`) auf deinem Rechner. Er kann nur Projekte lesen, Stände hochladen und Dateien für dich sperren, fremde Sperren löst er nie. Verlierst du den Rechner, lösche den Schlüssel auf goodrev.de.
 - **Was als Änderung zählt:** Maße, Skizzen, Features, Materialien und importierte Formen. Farben, Kamera und Ein- oder Ausblenden zählen nicht.
 - **Neue FreeCAD-Version:** Beim ersten Speichern baut FreeCAD die Datei um. Sie gilt dann einmal als geändert.
 - **`.gitcad/state.json`** neben deinen Dateien ist der Merkzettel des Plugins. Löschst du ihn, gelten alle Dateien wieder als neu. Beim Hochladen merkt der Server, was er schon hat, und fragt nach, bevor er etwas anderes ersetzt.
@@ -57,6 +78,8 @@ Nur geänderte Dateien werden hochgeladen, die übrigen Dateien im Projekt bleib
 | `InitGui.py` | meldet den Arbeitsbereich bei FreeCAD an |
 | `gitcad_addon/panel.py` | Oberfläche und Ablauf |
 | `gitcad_addon/api.py` | spricht mit dem Server, kennt weder FreeCAD noch Qt |
+| `gitcad_addon/fetch.py` | vergleicht mit dem Projekt, lädt herunter und tauscht, kennt weder FreeCAD noch Qt |
+| `gitcad_addon/locks.py` | entscheidet, was das Panel zu Sperren zeigt, kennt weder FreeCAD noch Qt |
 | `gitcad_addon/background.py` | Hintergrund-Thread, damit FreeCAD nie einfriert |
 | `gitcad_addon/content_hash.py` | Fingerabdruck einer `.FCStd` ohne Zeitstempel und Anzeige |
 | `gitcad_addon/state.py` | Merkzettel `.gitcad/state.json` |
